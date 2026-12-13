@@ -1,5 +1,6 @@
 \documentclass[journal]{IEEEtran}
 
+\usepackage[T1]{fontenc}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{booktabs}
 \usepackage{graphicx}
@@ -137,15 +138,16 @@ where $\bar{w}$ is the midpoint of the dwell range and $u$ is the target utiliza
 \centering
 \caption{Generalized Synthetic Generator Parameters Across Difficulties}
 \label{tab:generator}
-\small
+\footnotesize
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lccc}
 \toprule
-Parameter & Low ($k=0$) & Medium ($k=1$) & High ($k=2$) \\
+Parameter & Low ($k=0$) & Med.\ ($k=1$) & High ($k=2$) \\
 \midrule
 Dwell time (min) & 12--20 & 15--25 & 18--30 \\
-Maximum arrival delay (min) & 3 & 8 & 15 \\
+Max.\ arrival delay (min) & 3 & 8 & 15 \\
 Target utilization $u$ & 0.55 & 0.70 & 0.84 \\
-Nominal--witness agreement & 0.80 & 0.55 & 0.30 \\
+Nominal--witness prob. & 0.80 & 0.55 & 0.30 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -185,9 +187,11 @@ where $U$ is the best validated Greedy incumbent (always $\ge C^*$). Each Metrop
 \subsubsection{One-Hot QUBO (OH)}
 For $p \in P_i$, define $x_{ip} \in \{0,1\}$ and $c_{ip} = \mathbb{I}(p \neq p_i^0)$:
 \begin{equation}
-E_{\mathrm{OH}}(x) = \sum_{i \in T} \sum_{p \in P_i} c_{ip} x_{ip}
-+ \lambda_A \sum_{i \in T} \left( \sum_{p \in P_i} x_{ip} - 1 \right)^2
-+ \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} x_{ip} x_{jp},
+\begin{aligned}
+E_{\mathrm{OH}}(x) &= \sum_{i \in T} \sum_{p \in P_i} c_{ip} x_{ip}
++ \lambda_A \sum_{i \in T} \left( \sum_{p \in P_i} x_{ip} - 1 \right)^2 \\
+&\quad + \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} x_{ip} x_{jp},
+\end{aligned}
 \end{equation}
 with $\lambda_A = \lambda_C = U + 1$ (scaled optionally by a multiplier in Exp~2b). Eligibility is structural because variables exist only for $p \in P_i$.
 
@@ -200,7 +204,11 @@ y_{i,k_i-1} &= b_{i,k_i-2},
 \end{align}
 and forbidden $0 \to 1$ transitions incur wall penalty $\lambda_W \sum_{r=0}^{k_i-3} b_{i,r+1}(1 - b_{i,r})$. Letting $y_{i,p}$ denote the indicator mapped to eligible platform $p \in P_i$, the complete domain-wall QUBO is
 \begin{equation}
-E_{\mathrm{DW}}(b) = \sum_{i \in T} (1 - y_{i,p_i^0}) + \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} y_{ip} y_{jp} + \lambda_W \sum_{i \in T} \sum_{r=0}^{k_i-3} b_{i,r+1}(1 - b_{i,r}).
+\begin{aligned}
+E_{\mathrm{DW}}(b) &= \sum_{i \in T} (1 - y_{i,p_i^0})
++ \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} y_{ip} y_{jp} \\
+&\quad + \lambda_W \sum_{i \in T} \sum_{r=0}^{k_i-3} b_{i,r+1}(1 - b_{i,r}).
+\end{aligned}
 \end{equation}
 
 \subsubsection{Sufficient Domain-Wall Penalty Bound and Ground-State vs.\ Sampler Distinction}
@@ -220,10 +228,11 @@ Crucially, however, $\lambda_W$ grows as $O(U \Delta_{\max}) = O(N \Delta_{\max}
 \centering
 \caption{Mean Graph Degree and QUBO Formulation Diagnostics in Exp~1}
 \label{tab:qubo_stats}
-\small
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{rrrrrrr}
 \toprule
-$N$ & Mean $\bar{d}$ & Enc. & Vars & Inter. & Max $|\cdot|$ & Dyn.\ Range \\
+$N$ & $\bar{d}$ & Enc. & Vars & Inter. & Max $|\cdot|$ & Dyn.\ Range \\
 \midrule
 16   & 3.54 & OH & 84.3    & 312.7   & 8.4     & 2.85 \\
      &      & DW & 68.3    & 301.2   & 99.8    & 33.8 \\
