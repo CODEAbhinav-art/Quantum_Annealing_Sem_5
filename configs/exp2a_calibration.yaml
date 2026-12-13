@@ -1,0 +1,24 @@
+# Experiment 2a: Schedule calibration comparison (fixed beta_max=5.0 vs auto geometric schedule).
+train_counts: [64, 256]
+difficulties: ["medium"]
+seeds: [11, 22, 33, 44, 55]
+
+solvers:
+  - oh_sa
+  - dw_sa
+  - oh_sqa
+  - dw_sqa
+
+greedy_restarts: 20
+num_threads: 1
+
+annealing:
+  repeats: 1
+  num_reads: 16
+  num_sweeps: 600
+  beta_modes: ["fixed", "auto"]
+  beta_min: 0.1
+  beta_max: 5.0
+  penalty_scales: [1.0]
+  wall_to_conflict_ratios: ["theoretical"]
+  run_repair: false

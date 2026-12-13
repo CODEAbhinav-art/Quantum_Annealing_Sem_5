@@ -1,0 +1,20 @@
+# Experiment 2b (Domain-Wall): Decoupled wall_to_conflict_ratio ablation at penalty_scale=1.0.
+train_counts: [64, 256]
+difficulties: ["medium"]
+seeds: [11, 22, 33, 44, 55]
+
+solvers:
+  - dw_sa
+  - dw_sqa
+
+greedy_restarts: 20
+num_threads: 1
+
+annealing:
+  repeats: 1
+  num_reads: 16
+  num_sweeps: 600
+  beta_mode: "auto"
+  penalty_scales: [1.0]
+  wall_to_conflict_ratios: [1.5, 3.0, 5.0, "theoretical"]
+  run_repair: false

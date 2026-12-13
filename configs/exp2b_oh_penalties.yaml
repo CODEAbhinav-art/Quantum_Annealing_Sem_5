@@ -1,0 +1,19 @@
+# Experiment 2b (One-Hot): Penalty scale ablation under calibrated auto schedule.
+train_counts: [64, 256]
+difficulties: ["medium"]
+seeds: [11, 22, 33, 44, 55]
+
+solvers:
+  - oh_sa
+  - oh_sqa
+
+greedy_restarts: 20
+num_threads: 1
+
+annealing:
+  repeats: 1
+  num_reads: 16
+  num_sweeps: 600
+  beta_mode: "auto"
+  penalty_scales: [0.1, 0.25, 0.5, 1.0, 2.0]
+  run_repair: false

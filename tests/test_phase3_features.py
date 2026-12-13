@@ -126,9 +126,11 @@ def test_runner_logs_phase3_columns_and_configs_valid(tmp_path: Path) -> None:
     for name in (
         "smoke.yaml",
         "exp1_main_scaling.yaml",
-        "exp2_diagnostic_penalty_temp.yaml",
+        "exp2a_calibration.yaml",
+        "exp2b_oh_penalties.yaml",
+        "exp2b_dw_ratios.yaml",
+        "exp2c_sweeps.yaml",
         "exp3_congestion_scaling.yaml",
-        "exp4_reverse_sqa.yaml",
     ):
         data = yaml.safe_load((REPO_ROOT / "configs" / name).read_text(encoding="utf-8"))
         assert "train_counts" in data and "solvers" in data
