@@ -1,0 +1,61 @@
+\begin{table*}[t]
+\centering
+\caption{Main scaling benchmark (Exp~1, $N \in \{16, 64, 256, 1024, 2048\}$, low/medium/high difficulties, auto temperature).}
+\label{tab:exp1_main}
+\small
+\begin{tabular}{rlrrrr}
+\toprule
+$N$ & Solver & Raw Feas.\ (\%) & Mean Gap (\%) & Med.\ Gap (\%) & Med.\ Time (s) \\
+\midrule
+16 & HiGHS MILP & 100.0 & 0.0 & 0.0 & 0.028 \\
+ & OR-Tools CP-SAT & 100.0 & 0.0 & 0.0 & 0.022 \\
+ & Interval Greedy & 100.0 & 138.4 & 116.7 & 0.006 \\
+ & MRV Greedy & 100.0 & 6.2 & 0.0 & 0.007 \\
+ & Cat-SA & 99.2 & 0.0 & 0.0 & 0.21 \\
+ & OH-SA & 95.0 & 75.6 & 87.5 & 0.035 \\
+ & DW-SA & 88.3 & 27.1 & 20.8 & 0.026 \\
+ & OH-SQA & 98.8 & 7.7 & 0.0 & 0.15 \\
+ & DW-SQA & 100.0 & 0.0 & 0.0 & 0.10 \\
+\midrule
+64 & HiGHS MILP & 100.0 & 0.0 & 0.0 & 0.051 \\
+ & OR-Tools CP-SAT & 100.0 & 0.0 & 0.0 & 0.12 \\
+ & Interval Greedy & 100.0 & 102.5 & 84.6 & 0.019 \\
+ & MRV Greedy & 46.7 & 14.4 & 9.1 & 0.007 \\
+ & Cat-SA & 99.2 & 24.0 & 20.0 & 1.18 \\
+ & OH-SA & 91.2 & 280.6 & 246.2 & 0.14 \\
+ & DW-SA & 49.6 & 124.3 & 109.1 & 0.11 \\
+ & OH-SQA & 88.8 & 156.8 & 166.7 & 0.54 \\
+ & DW-SQA & 86.2 & 96.8 & 84.6 & 0.41 \\
+\midrule
+256 & HiGHS MILP & 100.0 & 0.0 & 0.0 & 0.26 \\
+ & OR-Tools CP-SAT & 100.0 & 1.7 & 1.8 & 15.1 \\
+ & Interval Greedy & 100.0 & 127.5 & 124.5 & 0.065 \\
+ & MRV Greedy & 20.0 & 19.3 & 8.7 & 0.017 \\
+ & Cat-SA & 87.9 & 58.4 & 48.2 & 7.11 \\
+ & OH-SA & 90.4 & 381.0 & 252.8 & 0.67 \\
+ & DW-SA & 11.2 & 349.3 & 351.9 & 0.58 \\
+ & OH-SQA & 65.4 & 378.9 & 278.7 & 2.32 \\
+ & DW-SQA & 39.6 & 208.4 & 147.8 & 1.88 \\
+\midrule
+1024 & HiGHS MILP & 100.0 & 0.0 & 0.0 & 1.03 \\
+ & OR-Tools CP-SAT & 100.0 & 10.1 & 9.8 & 15.2 \\
+ & Interval Greedy & 100.0 & 124.3 & 124.6 & 0.25 \\
+ & MRV Greedy & 0.0 & -- & -- & 0.045 \\
+ & Cat-SA & 75.0 & 77.4 & 68.5 & 30.0 \\
+ & OH-SA & 64.6 & 361.0 & 266.4 & 2.71 \\
+ & DW-SA & 1.4 & 362.6 & 362.6 & 2.28 \\
+ & OH-SQA & 45.8 & 462.6 & 463.0 & 9.57 \\
+ & DW-SQA & 0.7 & 350.0 & 350.0 & 7.87 \\
+\midrule
+2048 & HiGHS MILP & 100.0 & 0.0 & 0.0 & 2.81 \\
+ & OR-Tools CP-SAT & 83.3 & 31.7 & 15.7 & 15.4 \\
+ & Interval Greedy & 100.0 & 130.3 & 122.4 & 0.51 \\
+ & MRV Greedy & 0.0 & -- & -- & 0.093 \\
+ & Cat-SA & 64.6 & 112.2 & 110.9 & 61.2 \\
+ & OH-SA & 40.6 & 395.4 & 256.4 & 5.43 \\
+ & DW-SA & 0.0 & -- & -- & 4.75 \\
+ & OH-SQA & 32.3 & 600.5 & 753.3 & 19.8 \\
+ & DW-SQA & 0.0 & -- & -- & 16.8 \\
+\bottomrule
+\end{tabular}
+\end{table*}

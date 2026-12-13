@@ -1,0 +1,362 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{url}
+\usepackage{xcolor}
+
+\begin{document}
+
+\title{Encoding Overhead Versus Solver Structure: A Feasibility-Centred Benchmark of MILP, CP-SAT, and Annealing for Fixed-Schedule Railway Platform Reassignment}
+
+\author{Abhinav~Mishra, Abhinav~A.~Mishra, Aditya~Jaiswal, and~Aman~Sharma%
+\thanks{The authors are with the Department of Artificial Intelligence and Data Science, Gati Shakti Vishwavidyalaya, Vadodara, Gujarat, India.}}
+
+\maketitle
+
+\begin{abstract}
+Railway platform reassignment under arrival disruptions requires assigning each train to an eligible platform without temporal overlap. To isolate constraint-encoding overhead from solver dynamics, this study evaluates classical exact solvers, constructive heuristics, a native categorical simulated annealer (Cat-SA), and quadratic unconstrained binary optimization (QUBO) simulated annealing (SA) and simulated quantum annealing (SQA) across a unified, feasibility-centred benchmark under seven explicit modelling constraints. Because the conflict graph over fixed half-open intervals $[a_i, d_i+5)$ is an interval graph whose maximal cliques satisfy the consecutive-ones property, a clique-based HiGHS MILP solver certifies exact optimality on all 60 horizon-scaling instances up to $N=2{,}048$ trains (2.81\,s median runtime at $N=2{,}048$), whereas OR-Tools CP-SAT hits its 15\,s single-thread limit on 30/60 instances and records a 31.7\% mean optimality gap at $N=2{,}048$. Removing QUBO binary constraint overhead in Cat-SA preserves 64.6\% raw feasibility and a 112.2\% mean gap at $N=2{,}048$, beating Interval Greedy's 130.3\% gap, whereas one-hot (OH) and domain-wall (DW) QUBO samplers suffer severe degradation (OH-SA 40.6\% feasibility / 395.4\% gap; OH-SQA 32.3\% / 600.5\%; DW-SA and DW-SQA 0.0\% at $N=2{,}048$). Where feasible, DW attains markedly lower optimality gaps than OH (0.0\% for DW-SQA vs.\ 7.7\% for OH-SQA at $N=16$; 96.8\% vs.\ 156.8\% at $N=64$), but DW's sufficient wall penalty drives pre-normalization coefficient dynamic range to $32{,}280$ at $N=2{,}048$ (versus $2.00$ for OH), causing earlier feasibility collapse. Diagnostic ablations at $N \in \{64, 256\}$ expose three mechanistic drivers: uncalibrated fixed schedules ($\beta_{\max}=5.0$) cause false-negative collapse (0.0\%--2.5\% feasibility at $N=256$ vs.\ 91.2\% OH-SA / 81.2\% OH-SQA under scale-adaptive calibration), OH penalty relaxation from $1.00\times$ to $0.10\times$ lowers $N=64$ OH-SQA mean cost from 44.9 to 14.3 moves, DW undergoes a sharp wall-ratio feasibility transition between $\lambda_W/\lambda_C=1.5$ and $5.0$, and 3,000 sweeps restore $N=256$ DW-SQA feasibility from 5.0\% to 92.5\%. Finally, fixed-$N$ ($N=128$) congestion scaling ($u \in [0.40, 0.95]$) confirms Cat-SA's structural robustness (72.8\% feasibility, 29.1\% gap at $u=0.95$) against QUBO encoding bottlenecks. OpenJij SQA is executed classically on CPU hardware; no physical quantum processing unit is used.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Railway platform reassignment, interval graphs, QUBO encoding, one-hot, domain-wall, simulated annealing, simulated quantum annealing, MILP, CP-SAT.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Station-level train platform reassignment under arrival disruptions is a discrete resource-allocation problem in which every train must occupy a physically compatible platform without overlapping any other train on that same platform. Even when arrival and departure times are treated as fixed inputs after delays occur, reallocating displaced trains away from their nominal platforms creates a coupled combinatorial problem over platform eligibility and conflict cliques.
+
+Extensive operations-research work addresses train platforming and real-time rescheduling via mathematical programming and problem-specific heuristics. Chakroborty and Vikram~\cite{chakroborty2008} formulate station platform reassignment under partial schedule compliance as a mixed-integer linear program (MILP) incorporating revised arrivals, preferred platforms, and reassignment costs. Zhang et al.~\cite{zhang2020} model delay-induced platform reoptimization over time--space networks using MILP and heuristics validated on real station data. Lu et al.~\cite{lu2022} integrate platforming and rescheduling with flexible interlocking mechanisms in an aggregate route-based MILP. Broader surveys by Cacchiani et al.~\cite{cacchiani2014}, Lusby et al.~\cite{lusby2011}, and Caprara et al.~\cite{caprara2011} detail how practical station management couples platform choice with routing, interlocking, and timetable retiming.
+
+In parallel, quadratic unconstrained binary optimization (QUBO) has emerged as a common modelling interface for Ising-based heuristics and quantum annealers~\cite{glover2019, lucas2014}. Within transportation and railways, Domino et al.~\cite{domino2022, domino2023} formulate railway rescheduling and conflict management as QUBO/HOBO models evaluated on quantum and hybrid solvers, while Stollenwerk et al.~\cite{stollenwerk2019} study airport flight-gate assignment with quantum annealing. Choosing how multi-valued categorical decisions are mapped into QUBO bits---such as one-hot~\cite{lucas2014} versus domain-wall encodings~\cite{chancellor2019, chen2021, berwald2022}---and setting penalty weights~\cite{verma2022, ayodele2022, garcia2022} directly shape coefficient dynamic range and sampler convergence.
+
+Despite growing interest in QUBO formulations for railway optimization, controlled comparisons often omit strong classical baselines exploiting interval-graph structure~\cite{fulkerson1965}, mask infeasible QUBO bitstrings via silent classical repair, or overlook how coefficient normalization interacts with fixed annealing schedules~\cite{kirkpatrick1983, kadowaki1998, martonak2002, albash2018}. The empirical gap addressed here is therefore a controlled, feasibility-centred benchmark isolating QUBO encoding overhead from sampler search mechanics under strictly comparable conditions. All OpenJij simulated quantum annealing (SQA)~\cite{openjij} runs in this study execute classically on CPU hardware via path-integral Monte Carlo; no experiment measures physical quantum annealing hardware.
+
+The study investigates four research questions:
+\begin{enumerate}
+    \item How do clique-based MILP (HiGHS~\cite{huangfu2018}) and constraint programming (OR-Tools CP-SAT~\cite{perron2023}) scale against constructive heuristics and annealing samplers on fixed-schedule interval-graph platforming?
+    \item Does removing binary QUBO constraint penalties---via a native categorical simulated annealer (Cat-SA) operating directly on feasible platform domains---eliminate the feasibility collapse seen in one-hot (OH) and domain-wall (DW) QUBO samplers?
+    \item How do one-hot and domain-wall encodings trade off feasibility survival against optimality gap, and how much of QUBO sampler failure stems from schedule miscalibration, penalty over-scaling, or insufficient sweep budgets?
+    \item How do solver feasibility and solution quality respond when platform congestion rises at fixed train count $N$ rather than expanding the schedule horizon?
+\end{enumerate}
+
+The main contributions of this paper are:
+\begin{itemize}
+    \item \textbf{Controlled multi-paradigm benchmark:} A reproducible, single-threaded comparison spanning clique-based HiGHS MILP, OR-Tools CP-SAT, two constructive greedy baselines, native Cat-SA, and OpenJij OH/DW SA and SQA across both horizon scaling ($N \in [16, 2{,}048]$) and fixed-$N$ congestion scaling ($N=128$, utilization $u \in [0.40, 0.95]$).
+    \item \textbf{Explicit sufficient domain-wall penalty proof and validation taxonomy:} A complete derivation of the sufficient wall penalty $\lambda_W = (U+1)(R_{\max}+1)\Delta_{\max} + U + 2$ ensuring valid categorical ground states, paired with strict separation between ground-state correctness and raw finite-budget sampler feasibility (no post-processing repair).
+    \item \textbf{Mechanistic QUBO failure diagnostics:} Controlled ablations isolating the annealing schedule-calibration trap (\texttt{fixed} vs.\ \texttt{auto}), the OH penalty-vs.-quality tradeoff, the sharp DW wall-to-conflict ratio phase transition, and finite-sweep recovery.
+\end{itemize}
+
+\section{Related Work}
+
+\subsection{Classical Railway Platforming and Interval-Graph Structure}
+Real-time railway recovery encompasses timetable, rolling-stock, and crew rescheduling~\cite{cacchiani2014}, while track and platform allocation specifically assigns trains to station resources under headway and routing rules~\cite{lusby2011, caprara2011}. Chakroborty and Vikram~\cite{chakroborty2008} address platform reassignment when trains deviate from scheduled arrival times, optimizing platform continuity and preference costs via MILP. Zhang et al.~\cite{zhang2020} discretize station time--space tracks for delay-induced reoptimization, and Lu et al.~\cite{lu2022} combine platforming with flexible interlocking routes. When arrival and departure times are fixed and conflicts depend purely on half-open occupation interval overlap, the conflict graph is an interval graph~\cite{fulkerson1965}. Fulkerson and Gross~\cite{fulkerson1965} proved that maximal-clique incidence matrices of interval graphs possess the consecutive-ones property and are therefore totally unimodular, giving clique-based MILP formulations exceptionally tight linear-programming (LP) relaxations solvable efficiently by modern dual-simplex solvers such as HiGHS~\cite{huangfu2018}. General constraint-programming solvers such as OR-Tools CP-SAT~\cite{perron2023} instead enforce per-platform non-overlap via global scheduling propagators (\texttt{NoOverlap}).
+
+\subsection{QUBO Formulations in Railway and Gate Assignment}
+QUBO models express constrained combinatorial problems as quadratic pseudo-Boolean functions~\cite{glover2019, lucas2014}. Stollenwerk et al.~\cite{stollenwerk2019} map airport flight-gate assignment with transit-time objectives into QUBO form for D-Wave quantum annealers. In the railway domain, Domino et al.~\cite{domino2022, domino2023} design QUBO and higher-order (HOBO) formulations covering single/multi-track conflicts, switches, headways, and rolling-stock circulation on Polish rail corridors. Whereas those works target rich operational models on small disrupted networks, our benchmark intentionally isolates fixed-schedule platform reassignment so that binary encoding geometry, penalty scaling, and raw sampler feasibility can be benchmarked cleanly against exact MILP and CP-SAT optima at scale up to $N=2{,}048$.
+
+\subsection{Categorical Encodings, Penalty Engineering, and Annealing Calibration}
+Representing a $k_i$-way categorical choice in a QUBO typically uses one-hot encoding ($k_i$ bits with a quadratic sum-to-one penalty)~\cite{lucas2014}. Chancellor~\cite{chancellor2019} introduced domain-wall encoding, using $k_i - 1$ ordered bits constrained to a monotone chain $1\cdots 10\cdots 0$, reducing single-variable bit count and enabling single-spin-flip transitions between adjacent categories. Subsequent theoretical and empirical analyses by Chen et al.~\cite{chen2021} and Berwald et al.~\cite{berwald2022} showed that domain-wall can improve annealing performance on certain graph-coloring and discrete benchmarks, but also faces chain-break penalties and coupling overhead. Across QUBO solvers broadly, Verma and Lewis~\cite{verma2022}, Ayodele~\cite{ayodele2022}, and Garc\'ia et al.~\cite{garcia2022} emphasize that overly large theoretical penalty weights flatten objective-cost gradients and degrade heuristic search, motivating tighter or sequential penalty calibration.
+
+Finally, classical SA~\cite{kirkpatrick1983} relies on Metropolis thermal updates over an inverse-temperature schedule $\beta(t)$, while SQA approximates transverse-field Ising quantum annealing~\cite{kadowaki1998, albash2018} via path-integral Monte Carlo~\cite{martonak2002}. Because open-source samplers such as OpenJij~\cite{openjij} operate on max-abs-normalized QUBOs, mismatched $\beta$ ranges relative to normalized energy scales can freeze or melt search trajectories prematurely. Table~\ref{tab:positioning} positions our benchmark relative to prior literature.
+
+\begin{table*}[t]
+\centering
+\caption{Positioning of This Study Relative to Representative Railway Platforming and QUBO Literature}
+\label{tab:positioning}
+\small
+\begin{tabular}{p{2.7cm}p{3.4cm}p{2.8cm}p{3.2cm}p{4.0cm}}
+\toprule
+Study & Problem scope & Formulation / encoding & Solvers / execution & Benchmarking \& feasibility focus \\
+\midrule
+Chakroborty \& Vikram~\cite{chakroborty2008} & Platform reassignment under partial schedule compliance & MILP & Exact MILP solver & Exact optimization on synthetic and case scenarios \\
+Zhang et al.~\cite{zhang2020} & Delay-induced platform reoptimization (time--space) & MILP & MILP + heuristic & Real-world case study; heuristic vs.\ MILP \\
+Lu et al.~\cite{lu2022} & Joint platforming, routing, and interlocking & Aggregate MILP & Rolling-horizon & Real-world station validation \\
+Domino et al.~\cite{domino2022, domino2023} & Railway rescheduling and conflict management & QUBO / HOBO & Physical QPU + hybrid & Proof-of-concept feasibility on disrupted rail networks \\
+Chancellor~\cite{chancellor2019}; Chen et al.~\cite{chen2021} & Discrete-variable QUBO encoding & One-hot vs.\ domain-wall & Quantum / classical annealing & Encoding compactness, chain dynamics, and scaling \\
+\textbf{This work} & \textbf{Fixed-schedule platform reassignment (bounded)} & \textbf{MILP cliques, CP-SAT, Cat-SA, OH \& DW QUBO} & \textbf{HiGHS, OR-Tools, Greedy, Cat-SA, OpenJij SA/SQA (CPU)} & \textbf{Strict raw feasibility vs.\ proven optima; horizon \& congestion scaling; calibration \& penalty ablations} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Problem Formulation and Synthetic Benchmark Design}
+
+\subsection{Explicit Modelling Constraints and Scope Assumptions}
+To keep every mathematical formulation and empirical comparison unambiguous, Table~\ref{tab:constraints} consolidates the seven modelling and execution constraints maintained throughout all experiments.
+
+\begin{table*}[t]
+\centering
+\caption{Summary of Explicit Modelling Constraints and Operational Scope Assumptions}
+\label{tab:constraints}
+\small
+\begin{tabular}{p{3.0cm}p{5.8cm}p{7.4cm}}
+\toprule
+Constraint Dimension & Assumed Rule / Specification & Explicit Boundary / Exclusion \\
+\midrule
+1. Schedule inputs & Realized arrival times $a_i$ and departure times $d_i$ are fixed inputs to the reallocation decision. & No joint retiming of arrivals/departures, no delay propagation, and no schedule-recovery adjustments. \\
+2. Platform pool \& eligibility & Six candidate platforms $P=\{0,1,2,3,4,5\}$; long trains ($q_i \ge 24$ coaches) are restricted to $\{0,1,2,3\}$; short trains ($q_i < 24$) may use all six. & The 24-coach threshold and 4-long/2-short split are synthetic modelling assumptions, not station-specific operating rules. \\
+3. Clearance allowance & Half-open occupation interval $I_i = [a_i, d_i + c)$ with $c=5$ minutes. & Experimental modelling assumption; not derived from a verified station signalling standard. \\
+4. Conflict definition & Strict interval overlap: $(i,j) \in C \iff \max(a_i, a_j) < \min(d_i + c, d_j + c)$. & Intervals touching only at an endpoint do not conflict; route, switch, interlocking, turnaround, and rolling-stock constraints are omitted. \\
+5. Objective function & Minimize moved-train count $C(z) = \sum_{i \in T} \mathbb{I}(z_i \neq p_i^0)$ (one unit per reassigned train). & Excludes delay minutes, passenger inconvenience, walking distance, monetary cost, and signalling complexity. \\
+6. Instance generation & All schedules, delays, coach counts, and conflicts are synthetic around a hidden feasible witness; Exp~1 expands horizon at controlled $u$, Exp~3 sweeps $u$ at fixed $N=128$. & Synthetic generator isolates horizon/QUBO scaling and peak congestion separately; no real station timetable is evaluated. \\
+7. Solver execution & OpenJij 0.13.0 SA and SQA execute on classical CPU hardware; QUBOs are max-abs normalized prior to sampling; exact baselines run single-threaded. & SQA is classical path-integral Monte Carlo; no result derives from a physical quantum processing unit, minor embedding, or hardware noise model. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Mathematical Formulation}
+Let $T = \{1, \dots, N\}$ denote the set of trains and $P = \{0, 1, 2, 3, 4, 5\}$ the six candidate platforms. Each train $i \in T$ has a nominal platform $p_i^0$, coach count $q_i$, realized arrival time $a_i$, realized departure time $d_i$, and eligible platform set $P_i \subseteq P$, where $P_i = \{0,1,2,3\}$ for long trains ($q_i \ge 24$) and $P_i = P$ for shorter trains ($q_i < 24$). Including the 5-minute clearance allowance $c = 5$, train $i$ occupies half-open interval
+\begin{equation}
+I_i = [a_i, d_i + c), \qquad c = 5\text{ min}.
+\end{equation}
+Two distinct trains $i \neq j$ conflict if and only if their intervals overlap strictly:
+\begin{equation}
+(i, j) \in C \iff \max(a_i, a_j) < \min(d_i + c, d_j + c).
+\end{equation}
+Touching endpoints ($d_i + c = a_j$) do not conflict. Thus $G = (T, C)$ is an undirected interval conflict graph. A categorical platform assignment $z = (z_1, \dots, z_N)$ is feasible if
+\begin{align}
+z_i &\in P_i, && i \in T, \\
+z_i &\neq z_j, && (i, j) \in C,
+\end{align}
+and the objective minimizes the number of reassigned trains:
+\begin{equation}
+\min_z \; C(z) = \sum_{i \in T} \mathbb{I}(z_i \neq p_i^0).
+\end{equation}
+
+\subsection{Synthetic Benchmark Generators}
+\subsubsection{Generalized Horizon-Scaling Generator (Exp~1 and Exp~2)}
+Each train samples coach count uniformly from $\{10, \dots, 30\}$ (long if $q_i \ge 24$), dwell time from the difficulty-specific integer interval, and arrival delay from $\{0, \dots, d_{\max}\}$ (Table~\ref{tab:generator}). To guarantee existence of at least one valid solution, the generator first builds a hidden feasible witness assignment: long trains are assigned to the least-loaded platform in $\{0,1,2,3\}$ and short trains to the least-loaded platform in $\{4,5\}$ with random tie-breaking, then trains within each platform sequence are shuffled and placed from cursor $60$\,min using integer-rounded exponential idle gaps with mean
+\begin{equation}
+\bar{g} = (\bar{w} + c)\frac{1 - u}{u},
+\end{equation}
+where $\bar{w}$ is the midpoint of the dwell range and $u$ is the target utilization. Realized arrival equals previous cursor plus gap, departure equals arrival plus dwell, and the next cursor is departure plus clearance $c=5$. The nominal platform $p_i^0$ equals the witness platform with difficulty-specific probability (Table~\ref{tab:generator}) and otherwise another uniformly random platform in $P_i$. Dataset seeds follow the deterministic formula $s_d = s_0 + 1009 N + 100003 k$, where $s_0$ is the base seed and $k \in \{0,1,2\}$ encodes Low, Medium, and High difficulty. Because the schedule horizon expands linearly with $N$ to maintain target $u$, mean conflict degree stays near four across $N \in [64, 2{,}048]$ ($\bar{d} = 3.54$ at $N=16$, $3.90$ at $64$, $3.89$ at $256$, $4.11$ at $1{,}024$, and $4.08$ at $2{,}048$). The hidden witness is never supplied to any solver.
+
+\begin{table}[t]
+\centering
+\caption{Generalized Synthetic Generator Parameters Across Difficulties}
+\label{tab:generator}
+\small
+\begin{tabular}{lccc}
+\toprule
+Parameter & Low ($k=0$) & Medium ($k=1$) & High ($k=2$) \\
+\midrule
+Dwell time (min) & 12--20 & 15--25 & 18--30 \\
+Maximum arrival delay (min) & 3 & 8 & 15 \\
+Target utilization $u$ & 0.55 & 0.70 & 0.84 \\
+Nominal--witness agreement & 0.80 & 0.55 & 0.30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Fixed-$N$ Congestion-Scaling Generator (Exp~3)}
+To isolate rising platform contention independently of QUBO variable count, Experiment~3 fixes $N=128$, dwell range $15$--$25$\,min, maximum delay $10$\,min, and nominal--witness agreement $0.55$, while sweeping target utilization $u \in \{0.40, 0.55, 0.70, 0.85, 0.95\}$. Compression of idle gaps $\bar{g}$ drives mean conflict degree $\bar{d}$ monotonically upward from $2.25$ ($u=0.40$) through $3.20$ ($u=0.55$), $4.05$ ($u=0.70$), and $4.91$ ($u=0.85$) to $5.40$ ($u=0.95$).
+
+\section{Solver Formulations}
+
+\subsection{Exact Classical Solvers: Clique MILP and CP-SAT}
+\subsubsection{Clique-Based HiGHS MILP}
+Define binary variables $x_{ip} \in \{0,1\}$ for each train $i \in T$ and eligible platform $p \in P_i$, with $c_{ip} = \mathbb{I}(p \neq p_i^0)$. Rather than adding $O(|C||P|)$ pairwise conflict constraints $x_{ip} + x_{jp} \le 1$, we exploit the interval structure of $G=(T,C)$ by running an $O(N \log N)$ sweep-line over interval endpoints $[a_i, d_i+c)$ to extract all maximal cliques $\mathcal{K}$. The MILP is
+\begin{align}
+\min \; & \sum_{i \in T} \sum_{p \in P_i} c_{ip} x_{ip} \\
+\text{s.t.} \; & \sum_{p \in P_i} x_{ip} = 1, \quad \forall i \in T, \\
+& \sum_{i \in K : p \in P_i} x_{ip} \le 1, \quad \forall K \in \mathcal{K},\; \forall p \in P, \\
+& x_{ip} \in \{0, 1\}, \quad \forall i \in T,\; \forall p \in P_i.
+\end{align}
+By the Fulkerson--Gross theorem~\cite{fulkerson1965}, the clique-train incidence matrix has the consecutive-ones property, making the single-platform clique polytope integral; coupling across six platforms leaves minimal fractionality that HiGHS~\cite{huangfu2018} resolves at or near the root node.
+
+\subsubsection{OR-Tools CP-SAT}
+Using Google OR-Tools CP-SAT~\cite{perron2023}, each eligible pair $(i,p)$ receives a Boolean presence literal $x_{ip}$, enforced by \texttt{AddExactlyOne}$(\{x_{ip} : p \in P_i\})$. An optional fixed-size interval variable \texttt{NewOptionalFixedSizeIntervalVar}$(a_i, d_i+c-a_i, x_{ip})$ is created for each $(i,p)$ and grouped per platform $p \in P$ under \texttt{AddNoOverlap}, minimizing $\sum_{i,p} c_{ip} x_{ip}$.
+
+\subsection{Constructive Greedy Baselines and Categorical SA}
+\subsubsection{Constructive Greedy Baselines}
+We evaluate two polynomial-time heuristics. \emph{Interval Greedy} processes trains ordered by arrival time and assigns each train to its nominal platform if free, else to an unoccupied eligible platform while reserving the short-only pool $\{4,5\}$ for short trains when long-capable slots $\{0,1,2,3\}$ remain open. This pool reservation intentionally mirrors the generator's witness pool split, providing a consistently feasible upper-bound incumbent $U$ without leaking witness assignments. \emph{MRV Greedy} (minimum remaining values) dynamically selects the unassigned train with fewest remaining conflict-free eligible platforms (breaking ties by higher conflict degree), offering a domain-agnostic baseline without pool reservation.
+
+\subsubsection{Native Categorical Simulated Annealing (Cat-SA)}
+To separate the search difficulty of the discrete problem from binary QUBO constraint encoding, Cat-SA operates directly on the categorical vector $z \in \prod_{i \in T} P_i$. Only conflict violations are penalized:
+\begin{equation}
+E_{\mathrm{cat}}(z) = C(z) + \lambda_C \sum_{(i,j) \in C} \mathbb{I}(z_i = z_j), \qquad \lambda_C = U + 1,
+\end{equation}
+where $U$ is the best validated Greedy incumbent (always $\ge C^*$). Each Metropolis step samples a random train $i$ and a uniformly random alternative platform $p' \in P_i \setminus \{z_i\}$, computing the move delta and conflict delta incrementally in $O(\deg(i))$ time over the adjacency list under a geometric schedule in $\beta$. Because Cat-SA maintains eligibility and single-platform assignment structurally, it introduces zero auxiliary binary variables and zero cardinality or domain-wall penalties.
+
+\subsection{One-Hot and Domain-Wall QUBOs}
+
+\subsubsection{One-Hot QUBO (OH)}
+For $p \in P_i$, define $x_{ip} \in \{0,1\}$ and $c_{ip} = \mathbb{I}(p \neq p_i^0)$:
+\begin{equation}
+E_{\mathrm{OH}}(x) = \sum_{i \in T} \sum_{p \in P_i} c_{ip} x_{ip}
++ \lambda_A \sum_{i \in T} \left( \sum_{p \in P_i} x_{ip} - 1 \right)^2
++ \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} x_{ip} x_{jp},
+\end{equation}
+with $\lambda_A = \lambda_C = U + 1$ (scaled optionally by a multiplier in Exp~2b). Eligibility is structural because variables exist only for $p \in P_i$.
+
+\subsubsection{Domain-Wall QUBO (DW)}
+For train $i$ with $k_i = |P_i|$ ordered eligible platforms $p_{i,0}, \dots, p_{i,k_i-1}$, introduce $k_i - 1$ binary variables $b_{i,0}, \dots, b_{i,k_i-2}$~\cite{chancellor2019}. Valid bit chains take the monotone form $1\cdots 10\cdots 0$. Platform indicators are defined linearly by
+\begin{align}
+y_{i,0} &= 1 - b_{i,0}, \\
+y_{i,r} &= b_{i,r-1} - b_{i,r}, \qquad 1 \le r \le k_i - 2, \\
+y_{i,k_i-1} &= b_{i,k_i-2},
+\end{align}
+and forbidden $0 \to 1$ transitions incur wall penalty $\lambda_W \sum_{r=0}^{k_i-3} b_{i,r+1}(1 - b_{i,r})$. Letting $y_{i,p}$ denote the indicator mapped to eligible platform $p \in P_i$, the complete domain-wall QUBO is
+\begin{equation}
+E_{\mathrm{DW}}(b) = \sum_{i \in T} (1 - y_{i,p_i^0}) + \lambda_C \sum_{(i,j) \in C} \sum_{p \in P_i \cap P_j} y_{ip} y_{jp} + \lambda_W \sum_{i \in T} \sum_{r=0}^{k_i-3} b_{i,r+1}(1 - b_{i,r}).
+\end{equation}
+
+\subsubsection{Sufficient Domain-Wall Penalty Bound and Ground-State vs.\ Sampler Distinction}
+States with $r_i \ge 1$ forbidden $0 \to 1$ rises can produce negative indicator entries ($-1$), potentially turning conflict terms $\sum_p y_{ip}y_{jp}$ negative. Let $R_{\max} = \max_i \lfloor (k_i - 1)/2 \rfloor$ ($R_{\max}=2$ here since $k_i \in \{4,6\}$) and let $\Delta_{\max}$ be the maximum conflict degree in $G$. Setting
+\begin{equation}
+\lambda_C = U + 1, \qquad \lambda_W = (U + 1)(R_{\max} + 1)\Delta_{\max} + U + 2
+\end{equation}
+guarantees ground-state feasibility. Specifically, train $i$ has $r_i + 1$ unit positive and $r_i$ unit negative indicators summing to $1$, so for any edge $(i,j)$,
+\begin{equation}
+\sum_{p \in P_i \cap P_j} y_{ip} y_{jp} \ge -(R_{\max} + 1)(r_i + r_j).
+\end{equation}
+Summing over edges using degree bound $\Delta_{\max}$ yields a total negative conflict contribution no smaller than $-(U+1)(R_{\max}+1)\Delta_{\max} \sum_i r_i$, which $\lambda_W \sum_i r_i$ dominates by at least $(U+2)\sum_i r_i$. Because the objective $\sum_i (1 - y_{i,p_i^0})$ is nonnegative (each $y_{ip} \le 1$), any wall-invalid state ($\sum_i r_i \ge 1$) has energy strictly above $U$, and any wall-valid conflicting state incurs $\lambda_C = U+1 > U$. Hence every global QUBO minimizer is valid and matches the categorical optimum.
+
+Crucially, however, $\lambda_W$ grows as $O(U \Delta_{\max}) = O(N \Delta_{\max})$, inflating DW pre-normalization coefficient dynamic range linearly with $N$ whereas OH dynamic range converges toward $2.00$. Table~\ref{tab:qubo_stats} documents this divergence on Exp~1 instances: DW trims binary variables by 18.75\% at $N=2{,}048$ ($8{,}874.7$ vs.\ $10{,}922.7$) with $\sim 0.8\%$ more quadratic interactions, yet expands pre-normalization dynamic range from $33.8$ ($N=16$) to $32{,}280.3$ ($N=2{,}048$). In Exp~2b we additionally test relaxed empirical ratios $\lambda_W / \lambda_C \in \{1.5, 3.0, 5.0\}$ alongside the theoretical bound. Four validation properties are strictly separated in our suite: (1) exact QUBO energy identity on valid assignments, (2) exhaustive ground-state enumeration on tiny instances ($N \le 6$), (3) theoretical penalty sufficiency, and (4) finite-budget raw sampler feasibility.
+
+\begin{table}[t]
+\centering
+\caption{Mean Graph Degree and QUBO Formulation Diagnostics in Exp~1}
+\label{tab:qubo_stats}
+\small
+\begin{tabular}{rrrrrrr}
+\toprule
+$N$ & Mean $\bar{d}$ & Enc. & Vars & Inter. & Max $|\cdot|$ & Dyn.\ Range \\
+\midrule
+16   & 3.54 & OH & 84.3    & 312.7   & 8.4     & 2.85 \\
+     &      & DW & 68.3    & 301.2   & 99.8    & 33.8 \\
+64   & 3.90 & OH & 340.9   & 1320.5  & 45.6    & 2.20 \\
+     &      & DW & 276.9   & 1308.7  & 681.8   & 369.7 \\
+256  & 3.89 & OH & 1371.6  & 5327.4  & 220.5   & 2.03 \\
+     &      & DW & 1115.6  & 5277.1  & 3445.1  & 1273.3 \\
+1024 & 4.11 & OH & 5449.8  & 21563.3 & 942.0   & 2.01 \\
+     &      & DW & 4425.8  & 21812.2 & 15630.3 & 13023.5 \\
+2048 & 4.08 & OH & 10922.7 & 43141.7 & 1886.7  & 2.00 \\
+     &      & DW & 8874.7  & 43489.5 & 32280.3 & 32280.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental Protocol}
+
+\subsection{Hardware, Software, and Single-Thread Fairness}
+All benchmarks execute on a Windows~11 host equipped with an AMD64 processor (\texttt{AuthenticAMD}, Family~23, Model~160) running Python~3.12.10 with \texttt{highspy}~1.16.1, \texttt{ortools}~9.15.6755, \texttt{openjij}~0.13.0~\cite{openjij}, \texttt{numpy}~2.5.5, and \texttt{pandas}~3.1.2. Both exact solvers run strictly single-threaded (\texttt{num\_threads=1}, \texttt{time\_limit\_s=15.0}) to compare cleanly against single-process CPU SA and SQA. Before passing any QUBO to OpenJij, its coefficients are divided by $\max |Q|$ so the largest magnitude equals 1.
+
+\subsection{Benchmark Suite Design}
+Three coordinated experiment sets address our research questions:
+\begin{itemize}
+    \item \textbf{Exp~1 (Horizon Scaling):} Evaluates all nine solvers across $N \in \{16, 64, 256, 1024, 2048\}$ and Low/Medium/High difficulties (5 seeds per difficulty for $N \le 256$, 3 for $N=1024$, 2 for $N=2048$; 60 instances, 540 solver runs). Annealers use scale-adaptive \texttt{auto} inverse temperatures, 16 reads, 1 repeat, and size-scaled sweeps ($300, 400, 600, 600, 600$ at $N=16 \dots 2048$). Exp~1 runs with Windows standby disabled (\texttt{SetThreadExecutionState}) so wall-clock timings remain uncorrupted.
+    \item \textbf{Exp~2a--2c (Mechanistic Ablations):} Focuses on $N \in \{64, 256\}$, Medium difficulty, 5 seeds (10 instances), 16 reads, evaluating OH/DW SA and SQA: (2a) \texttt{fixed} ($\beta \in [0.1, 5.0]$) vs.\ \texttt{auto} schedule calibration at 600 sweeps; (2b-OH) OH penalty multiplier $\in \{0.10, 0.25, 0.50, 1.00, 2.00\}$ at 600 sweeps; (2b-DW) DW ratio $\lambda_W/\lambda_C \in \{1.5, 3.0, 5.0, \text{theoretical}\}$ at 600 sweeps; and (2c) sweep budget $\in \{300, 1000, 3000\}$ under \texttt{auto} calibration.
+    \item \textbf{Exp~3 (Fixed-$N$ Congestion Scaling):} Evaluates all nine solvers at fixed $N=128$ across target utilization $u \in \{0.40, 0.55, 0.70, 0.85, 0.95\}$ (10 seeds per $u$, 50 instances), 16 reads, 2 repeats (32 total reads per stochastic solver/instance), and 800 sweeps under \texttt{auto} calibration. Two individual repeat runs in Exp~3 (conducted prior to enabling sleep suppression) experienced OS-sleep wall-clock pauses ($6{,}199.22$\,s for DW-SQA at $u=0.40$ and $1{,}148.53$\,s for Cat-SA at $u=0.85$); consequently, median runtimes are reported throughout to remain invariant to sleep outliers.
+\end{itemize}
+
+\subsection{Feasibility Auditing and Optimality-Gap Metrics}
+Every candidate output is checked independently against eligibility, single-platform completeness, and strict overlap without silent repair. Raw feasibility $F_{\mathrm{raw}}$ is the percentage of valid reads across all reads at a condition. For every instance where exact MILP certifies $C_i^* > 0$, we compute per-instance relative optimality gap from each solver's best feasible read $C_i^{\mathrm{best,feas}}$ across repeats:
+\begin{equation}
+g_i = 100 \cdot \frac{C_i^{\mathrm{best,feas}} - C_i^*}{C_i^*}, \qquad C_i^* > 0.
+\end{equation}
+One Low-difficulty instance at $N=16$ has $C_i^* = 0$ and is excluded from relative-gap denominators where $g_i$ is undefined.
+
+\section{Results}
+
+\subsection{Main Horizon Scaling (Exp~1)}
+Table~\ref{tab:exp1_main} and Figs.~\ref{fig:exp1_scaling}--\ref{fig:exp1_gaps} summarize the Exp~1 scaling benchmark across all 60 instances.
+
+\input{tables/tab_exp1_main.tex}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig1_main_scaling.pdf}
+\caption{Exp~1 horizon scaling ($N \in \{16, 64, 256, 1024, 2048\}$): (a) raw read feasibility (\%) across all nine solvers; (b) median runtime (s, log scale). HiGHS solves all 60 instances to proven optimality within 2.81\,s median at $N=2{,}048$, while Cat-SA preserves 64.6\% feasibility above all QUBO samplers.}
+\label{fig:exp1_scaling}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_optimality_gaps.pdf}
+\caption{Exp~1 mean relative optimality gap (\%) against proven HiGHS optima over feasible reads (annotations indicate where DW feasibility drops to 0.0\% at $N=2{,}048$).}
+\label{fig:exp1_gaps}
+\end{figure}
+
+Three structural conclusions emerge:
+\begin{enumerate}
+    \item \textbf{Clique MILP solves all scales cleanly:} Exploiting maximal interval cliques, HiGHS certifies \texttt{OPTIMAL} on 60/60 instances with median runtime scaling gently from $0.028$\,s ($N=16$) to $2.81$\,s ($N=2{,}048$). OR-Tools CP-SAT solves all $N \in \{16, 64\}$ instances cleanly ($0.022$\,s and $0.12$\,s median) and 4/15 at $N=256$, but hits its 15\,s single-thread cap on the remaining 11 instances at $N=256$, all 9 at $N=1024$, and 5/6 at $N=2048$ (with 1 \texttt{TIMEOUT} lacking a feasible incumbent at $N=2048$), yielding mean optimality gaps of $1.7\%$, $10.1\%$, and $31.7\%$ at $N=256, 1024, 2048$.
+    \item \textbf{Categorical search outperforms QUBO encodings:} Removing binary cardinality and wall penalties allows Cat-SA to sustain $99.2\%$, $99.2\%$, $87.9\%$, $75.0\%$, and $64.6\%$ raw feasibility from $N=16$ to $2{,}048$, while maintaining mean optimality gaps ($0.0\%, 24.0\%, 58.4\%, 77.4\%, 112.2\%$) strictly better than Interval Greedy ($102.5\%$--$138.4\%$) and $3\times$--$5\times$ tighter than feasible QUBO reads. MRV Greedy delivers low gaps when feasible ($6.2\%$ at $N=16$, $19.3\%$ at $N=256$) but collapses to 0.0\% feasibility by $N=1024$ because it lacks short-pool reservation.
+    \item \textbf{One-hot vs.\ domain-wall crossover:} At $N=16$ and $64$, DW achieves dramatically smaller optimality gaps than OH (DW-SQA $0.0\%$ vs.\ OH-SQA $7.7\%$ at $N=16$; $96.8\%$ vs.\ $156.8\%$ at $N=64$; DW-SA $27.1\%$ vs.\ OH-SA $75.6\%$ at $N=16$, $124.3\%$ vs.\ $280.6\%$ at $N=64$). Beyond $N=64$, however, DW raw feasibility collapses rapidly ($11.2\%$ SA / $39.6\%$ SQA at $N=256$; $1.4\%$ / $0.7\%$ at $N=1024$; $0.0\%$ at $N=2048$), whereas OH retains $40.6\%$ (SA) and $32.3\%$ (SQA) feasibility at $N=2048$ albeit at $395.4\%$ and $600.5\%$ mean gaps.
+\end{enumerate}
+
+\subsection{Mechanistic Diagnostics (Exp~2a--2c)}
+Table~\ref{tab:exp2_diagnostics} and Fig.~\ref{fig:exp2_diag} pinpoint the causes behind QUBO sampler failure and suboptimality.
+
+\input{tables/tab_exp2_diagnostics.tex}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig3_diagnostics.pdf}
+\caption{Exp~2a--2c mechanistic ablations ($N \in \{64, 256\}$, Medium difficulty): (a) fixed ($\beta_{\max}=5.0$) vs.\ auto schedule calibration; (b) OH penalty-scale and DW wall-to-conflict ratio tradeoffs at 600 sweeps; (c) sweep-budget scaling restoring DW-SQA feasibility at $N=256$ from 5.0\% to 92.5\%.}
+\label{fig:exp2_diag}
+\end{figure*}
+
+\subsubsection{Schedule Calibration Trap (Exp~2a)}
+Passing a fixed inverse-temperature schedule ($\beta_{\max}=5.0$) after max-abs QUBO normalization shrinks effective $\beta$ by $\max|Q|$, leaving samplers too hot to freeze: OH-SA and DW-SA record 0.0\% feasibility at both $N=64$ and $256$, DW-SQA records 0.0\%, and OH-SQA drops to 55.0\% ($N=64$) and 2.5\% ($N=256$). Enabling scale-adaptive \texttt{auto} calibration immediately restores $N=64$ feasibility to $93.8\%$ (OH-SA), $97.5\%$ (OH-SQA), $50.0\%$ (DW-SA), and $98.8\%$ (DW-SQA), and $N=256$ feasibility to $91.2\%$ (OH-SA) and $81.2\%$ (OH-SQA).
+
+\subsubsection{Penalty Over-Scaling vs.\ DW Wall-Ratio Phase Transition (Exp~2b)}
+For one-hot QUBOs, reducing \texttt{penalty\_scale} below the theoretical $U+1$ bound trades modest feasibility loss for large move-cost gains: at $N=64$, lowering scale from $1.00$ to $0.10$ cuts OH-SQA mean feasible cost from $44.9$ to $14.3$ moves while retaining $81.2\%$ feasibility (and cuts $N=256$ cost from $196.0$ to $146.5$ at $81.2\%$ feasibility). Conversely, domain-wall QUBOs exhibit a sharp constraint-satisfaction transition in $\lambda_W/\lambda_C$: at $1.5$, forbidden $0 \to 1$ rises overwhelm both samplers (0.0\% feasibility); at $3.0$, DW-SQA reaches $58.8\%$ ($N=64$) and $1.2\%$ ($N=256$); at $5.0$, wall violations vanish completely (0.000 per read), elevating DW-SQA to $100.0\%$ ($N=64$) and $28.8\%$ ($N=256$)---surpassing the bloated theoretical bound ($98.8\%$ / $20.0\%$).
+
+\subsubsection{Sweep-Budget Scaling (Exp~2c)}
+Unlike SA at $N=256$ (where DW-SA climbs only from $2.5\%$ at 300 sweeps to $21.2\%$ at 3,000 sweeps), increasing sweeps unlocks path-integral quantum Monte Carlo equilibration in DW-SQA: $N=256$ feasibility jumps from $5.0\%$ (300 sweeps, $1.51$\,s median) to $41.2\%$ (1,000 sweeps, $2.90$\,s) and $92.5\%$ (3,000 sweeps, $6.93$\,s), achieving $127.3$ mean moves versus $194.4$ for OH-SQA ($98.8\%$ feasibility at 3,000 sweeps).
+
+\subsection{Fixed-$N$ Congestion Scaling (Exp~3)}
+Table~\ref{tab:exp3_congestion} and Fig.~\ref{fig:exp3_cong} isolate rising platform contention at constant QUBO variable count ($N=128$).
+
+\input{tables/tab_exp3_congestion.tex}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_congestion_scaling.pdf}
+\caption{Exp~3 congestion scaling at fixed $N=128$ across target utilization $u \in [0.40, 0.95]$: (a) raw feasibility (\%); (b) mean relative optimality gap (\%).}
+\label{fig:exp3_cong}
+\end{figure}
+
+HiGHS MILP proves optimality on 50/50 instances across all utilization levels in $0.056$\,s--$0.18$\,s median time, and CP-SAT also solves 50/50 in $0.37$\,s--$2.72$\,s. Interval Greedy remains 100\% feasible ($88.4\%$--$191.6\%$ mean gap), whereas MRV Greedy drops from $100.0\%$ ($u=0.40$) to $60.0\%$ ($u=0.55$) and $0.0\%$ for $u \ge 0.70$. Cat-SA achieves $100.0\%$ feasibility through $u=0.70$ and retains $95.0\%$ ($36.6\%$ gap) at $u=0.85$ and $72.8\%$ ($29.1\%$ gap) at $u=0.95$. Among QUBO samplers, DW-SQA matches Cat-SA feasibility at $u \in \{0.40, 0.55\}$ ($100.0\%$) with roughly half the gap of OH-SQA ($136.6\%$ and $120.3\%$ vs.\ $369.1\%$ and $285.7\%$), before degrading to $49.4\%$ ($u=0.85$) and $19.1\%$ ($u=0.95$). Under extreme congestion ($u=0.95$), OH-SA preserves $84.1\%$ feasibility, while DW-SA falls to $3.1\%$. Noticeably, relative optimality gaps compress slightly as $u$ grows because optimal baseline move counts $C^*$ rise with congestion while move-cost ceilings remain bounded by $N$.
+
+\section{Discussion and Practical Recommendations}
+
+\subsection{Why Interval-Clique MILP Dominates}
+When platform conflicts arise from fixed half-open intervals, extracting maximal cliques via sweep line exploits the interval graph's consecutive-ones structure~\cite{fulkerson1965}, producing LP relaxations tight enough for single-threaded HiGHS to solve $N=2{,}048$ in 2.81\,s median. By contrast, CP-SAT relies on general \texttt{NoOverlap} propagation and SAT clause learning over optional interval variables, scaling well to $N=64$ (0.12\,s) and fixed-$N=128$ congestion, but saturating its 15\,s single-thread limit by $N=256$. Practically, interval-clique MILP should serve as the default classical solver whenever arrival/departure times are fixed.
+
+\subsection{Cat-SA Isolates QUBO Encoding Overhead}
+Cat-SA optimizes the exact same move-count objective and conflict penalties ($\lambda_C = U+1$) as the QUBO annealers using identical Metropolis local search, yet outperforms both OH and DW in combined feasibility and optimality gap across both horizon scaling (64.6\% feasibility / 112.2\% gap at $N=2048$) and high congestion (72.8\% feasibility / 29.1\% gap at $u=0.95$). This clean ablation confirms that the primary performance bottleneck in QUBO platforming is not stochastic Monte Carlo search itself, but the quadratic constraint-encoding penalties and fragmented binary feasibility manifold required to represent categorical variables in QUBO bit space.
+
+\subsection{The One-Hot vs.\ Domain-Wall Crossover and Dynamic-Range Dilemma}
+Domain-wall's adjacent-bit transition geometry yields vastly superior solution quality when valid chains form (e.g., 0.0\% vs.\ 7.7\% gap for SQA at $N=16$, and roughly $2.5\times$--$3\times$ lower gaps than OH in Exp~3). However, enforcing valid chains globally requires $\lambda_W = O(U \Delta_{\max})$ to block negative indicator terms, inflating pre-normalization dynamic range past $3.2 \times 10^4$ at $N=2{,}048$ (versus $2.00$ for OH) and shrinking normalized move gradients toward the noise floor. Our Exp~2b/2c ablations reveal two remedies when using DW: replacing worst-case theoretical bounds with calibrated empirical ratios ($\lambda_W/\lambda_C \approx 5.0$) and allocating larger SQA sweep budgets ($3{,}000$ sweeps restores $N=256$ DW-SQA feasibility to 92.5\%).
+
+\subsection{Uncalibrated Schedules Create False Negatives}
+As demonstrated in Exp~2a, passing naive unscaled inverse-temperature bounds ($\beta_{\max}=5.0$) after max-abs QUBO normalization produces artificial 0.0\%--2.5\% feasibility collapses that vanish once temperatures automatically scale to the normalized spectrum. Benchmark authors evaluating QUBO samplers across varying $N$ or penalty regimes must therefore report normalized schedule calibration explicitly to avoid confounding software scaling bugs with algorithmic failure.
+
+\subsection{Interpretation of Classical SQA}
+All SQA timings and feasibilities reported here reflect classical CPU execution of path-integral Monte Carlo in OpenJij~\cite{openjij}. Consequently, our SQA findings neither benchmark physical quantum annealing processors (whose connectivity requires minor embedding and exhibits analog control noise) nor prove or disprove physical quantum advantage.
+
+\section{Limitations and Threats to Validity}
+\begin{itemize}
+    \item \textbf{Synthetic schedules and pool structure:} All instances are synthetically constructed around a hidden feasible witness; Interval Greedy exploits the generator's 4-long/2-short pool split, which may not reflect arbitrary real-world station layouts.
+    \item \textbf{Fixed times and simplified station rules:} Realized arrival/departure times, a uniform 5\,min clearance, and a 24-coach threshold are fixed inputs; track routes, switch interlocking, rolling-stock turnaround, and train retiming are excluded.
+    \item \textbf{Move-count objective only:} Real station dispatch weights delay minutes, passenger transfers, and platform-preference priorities alongside moved-train count.
+    \item \textbf{Single-host classical execution:} Runtime figures reflect single-threaded CPU execution on one Windows~11 host (with median reporting mitigating two OS-sleep pauses in Exp~3 prior to sleep-lock execution in Exp~1); physical QPU hardware is not evaluated.
+\end{itemize}
+
+\section{Conclusion}
+Under fixed-schedule railway platform reassignment, solver structure and encoding geometry govern scalability far more strongly than raw QUBO bit count. Clique-based HiGHS MILP exploits interval-graph consecutive-ones tightness to prove optimality up to $N=2{,}048$ in 2.81\,s median, while native Cat-SA demonstrates that stochastic search without binary cardinality or domain-wall penalties beats Interval Greedy in optimality gap across every scale. Between QUBO representations, domain-wall outperforms one-hot in move-count quality at moderate budgets but faces a sharp dynamic-range wall unless empirical penalty ratios ($\lambda_W/\lambda_C \approx 5.0$) and larger SQA sweep budgets are used alongside scale-adaptive temperature calibration. Future work will extend this open-source benchmark suite to real station timetables, multi-criteria objectives, and physical quantum annealing hardware comparisons.
+
+\section*{Acknowledgment}
+The authors thank Dr.\ Vipul Kumar Mishra for guidance and academic support during this project.
+
+\section*{Code Availability}
+The complete benchmark package (\texttt{rail\_qubo}), exact/heuristic/annealing solvers, YAML experiment configurations, and asset-generation scripts are publicly available at \url{https://github.com/CODEAbhinav-art/Quantum_Annealing_Sem_5}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
