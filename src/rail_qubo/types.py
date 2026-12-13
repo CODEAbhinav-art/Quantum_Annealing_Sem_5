@@ -102,7 +102,7 @@ class ValidationResult:
 
 @dataclass(frozen=True)
 class AssignmentResult:
-    """Result from a classical assignment solver (Greedy or exact Branch-and-Bound)."""
+    """Result from a classical assignment solver (Greedy, Branch-and-Bound, MILP, or CP-SAT)."""
 
     method: str
     status: str
@@ -111,8 +111,17 @@ class AssignmentResult:
     is_feasible: bool
     runtime_s: float
     nodes: Optional[int] = None
+    branches: Optional[int] = None
+    best_bound: Optional[float] = None
+    mip_gap: Optional[float] = None
     restarts_attempted: Optional[int] = None
     validation: Optional[ValidationResult] = None
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def objective(self) -> Optional[int]:
+        """Alias for move_cost matching MILP/CP-SAT terminology."""
+        return self.move_cost
 
 
 @dataclass(frozen=True)
