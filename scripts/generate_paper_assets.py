@@ -158,6 +158,12 @@ def _build_fig2_optimality_gaps(agg1: pd.DataFrame, out_path: Path) -> None:
     ns = sorted(agg1["n_trains"].unique())
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.0), constrained_layout=True)
 
+    zero_ann_positions = {
+        "mrv_greedy": (450, 18, "left"),
+        "dw_sa": (1950, 285, "right"),
+        "dw_sqa": (1950, 200, "right"),
+    }
+
     handles = []
     labels = []
     for solver in gap_solvers:
@@ -180,14 +186,27 @@ def _build_fig2_optimality_gaps(agg1: pd.DataFrame, out_path: Path) -> None:
         zero_feas = sub[sub["feas_pct"] == 0.0]
         if not zero_feas.empty and not valid_mean.empty:
             last_v = valid_mean.iloc[-1]
-            ax1.annotate(
-                f"{lbl}: 0% feas\nfor N≥{int(zero_feas.iloc[0]['n_trains'])}",
-                xy=(last_v["n_trains"], last_v["mean_rel_gap"]),
-                xytext=(6, 4),
-                textcoords="offset points",
-                fontsize=6.5,
-                color=style["color"],
-            )
+            ann = zero_ann_positions.get(solver)
+            if ann is not None:
+                tx, ty, ha_align = ann
+                ax1.annotate(
+                    f"{lbl}: 0% feas (N≥{int(zero_feas.iloc[0]['n_trains'])})",
+                    xy=(last_v["n_trains"], last_v["mean_rel_gap"]),
+                    xytext=(tx, ty),
+                    textcoords="data",
+                    fontsize=6.5,
+                    color=style["color"],
+                    ha=ha_align,
+                    va="center",
+                    arrowprops=dict(
+                        arrowstyle="->",
+                        color=style["color"],
+                        lw=0.8,
+                        alpha=0.85,
+                        shrinkA=2,
+                        shrinkB=3,
+                    ),
+                )
 
     for ax, title in (
         (ax1, "(a) Mean Relative Gap vs. HiGHS Optimum"),
@@ -263,11 +282,20 @@ def _build_fig3_diagnostics(
         )
     ax_a.set_xticks(x_pos)
     ax_a.set_xticklabels([SOLVER_LABELS[s] for s in cal_solvers], rotation=18, ha="right")
-    ax_a.set_ylim(0, 108)
+    ax_a.set_ylim(0, 122)
+    ax_a.set_yticks([0, 20, 40, 60, 80, 100])
     ax_a.set_ylabel("Raw Feasibility (%)")
     ax_a.set_title("(a) Schedule Calibration Trap")
     ax_a.grid(True, axis="y")
-    ax_a.legend(loc="upper right", frameon=True, framealpha=0.9, fontsize=6.8)
+    ax_a.legend(
+        loc="upper center",
+        ncol=2,
+        frameon=True,
+        framealpha=0.95,
+        fontsize=6.6,
+        columnspacing=0.9,
+        handlelength=1.4,
+    )
 
     # Panel (b): Stacked subpanels (b1) OH penalty scale & (b2) DW ratio phase transition
     inner_b = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=outer[0, 1], hspace=0.42)
