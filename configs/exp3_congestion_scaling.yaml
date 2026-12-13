@@ -18,12 +18,12 @@ solvers:
   - dw_sqa
 
 greedy_restarts: 20
-exact_time_limit_s: 60.0
+exact_time_limit_s: 15.0
 num_threads: 1
 
 annealing:
   repeats: 2
-  num_reads: 32
+  num_reads: 16
   num_sweeps: 800
   beta_mode: "auto"
   beta_min: 0.1

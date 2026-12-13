@@ -97,7 +97,13 @@ def test_beta_modes_and_reverse_sqa() -> None:
     )
     assert r_rev_oh.algorithm == "REV_SQA"
     assert r_rev_oh.s_rev == pytest.approx(0.7)
+    assert r_rev_oh.warm_start_cost == g.move_cost
+    assert r_rev_oh.pct_equal_to_warm_start is not None
+    assert r_rev_oh.pct_strictly_better_than_warm_start is not None
+    assert 0.0 <= r_rev_oh.pct_equal_to_warm_start <= 100.0
+    assert 0.0 <= r_rev_oh.pct_strictly_better_than_warm_start <= 100.0
     assert r_rev_dw.s_rev == pytest.approx(0.85)
+    assert r_rev_dw.warm_start_cost == g.move_cost
     assert r_rev_dw.wall_to_conflict_ratio == pytest.approx(3.0)
     assert r_rev_oh.total_reads == 8
     assert r_rev_dw.total_reads == 8
@@ -186,3 +192,72 @@ def test_runner_logs_phase3_columns_and_configs_valid(tmp_path: Path) -> None:
     rev_row = next(r for r in rows if r["solver"] == "oh_rev_sqa")
     assert float(rev_row["s_rev"]) == pytest.approx(0.7)
     assert rev_row["beta_mode"] == "auto"
+    assert rev_row["warm_start_cost"] != ""
+    assert rev_row["pct_equal_to_warm_start"] != ""
+    assert rev_row["pct_strictly_better_than_warm_start"] != ""
+
+
+def test_runner_resume_and_beta_modes_sweep(tmp_path: Path) -> None:
+    cfg_part1 = {
+        "train_counts": [8],
+        "difficulties": ["low"],
+        "seeds": [11],
+        "solvers": ["exact_milp", "oh_sa"],
+        "exact_time_limit_s": 10.0,
+        "num_threads": 1,
+        "annealing": {
+            "repeats": 1,
+            "num_reads": 4,
+            "num_sweeps": 20,
+            "beta_modes": ["fixed", "auto"],
+            "penalty_scales": [1.0],
+        },
+    }
+    cfg_path = tmp_path / "resume_cfg.yaml"
+    out_dir = tmp_path / "resume_out"
+    cfg_path.write_text(yaml.safe_dump(cfg_part1), encoding="utf-8")
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "run_benchmark.py"),
+            "--config",
+            str(cfg_path),
+            "--out-dir",
+            str(out_dir),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+    )
+    with (out_dir / "runs.csv").open(newline="", encoding="utf-8") as f:
+        rows1 = list(csv.DictReader(f))
+    # 1 exact_milp + 2 oh_sa (fixed, auto) = 3 rows
+    assert len(rows1) == 3
+
+    # Expand seeds to [11, 22] and run with --resume
+    cfg_part2 = {**cfg_part1, "seeds": [11, 22]}
+    cfg_path.write_text(yaml.safe_dump(cfg_part2), encoding="utf-8")
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "run_benchmark.py"),
+            "--config",
+            str(cfg_path),
+            "--out-dir",
+            str(out_dir),
+            "--resume",
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+    )
+    with (out_dir / "runs.csv").open(newline="", encoding="utf-8") as f:
+        rows2 = list(csv.DictReader(f))
+    assert len(rows2) == 6
+    assert {(r["dataset_id"], r["solver"], r["beta_mode"]) for r in rows2} == {
+        ("N8_LOW_S11", "exact_milp", ""),
+        ("N8_LOW_S11", "oh_sa", "fixed"),
+        ("N8_LOW_S11", "oh_sa", "auto"),
+        ("N8_LOW_S22", "exact_milp", ""),
+        ("N8_LOW_S22", "oh_sa", "fixed"),
+        ("N8_LOW_S22", "oh_sa", "auto"),
+    }

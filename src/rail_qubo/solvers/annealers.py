@@ -218,7 +218,14 @@ def _build_reverse_sqa_params(
     # Scale gamma so transverse field beta_cl * gamma * (1 - s_rev) stays well-conditioned (~O(1))
     beta_cl = beta_sqa / 8.0
     gamma = float(max(1e-4, 1.0 / max(beta_cl * max(1.0 - float(s_rev), 0.05), 1e-4)))
-    return sched, gamma, init_dict
+
+    warm_val = validate_qubo_sample(init_dict, instance, active_model)
+    warm_cost: Optional[int] = (
+        move_cost(warm_val.decoded_assignment, instance)
+        if (warm_val.is_feasible and warm_val.decoded_assignment is not None)
+        else None
+    )
+    return sched, gamma, init_dict, warm_cost
 
 
 def run_openjij_sampler(
@@ -260,12 +267,13 @@ def run_openjij_sampler(
         "seed": int(seed),
     }
 
+    warm_start_cost: Optional[int] = None
     if reverse_sqa_s_rev is not None:
         if alg not in ("SQA", "REV_SQA"):
             raise ValueError("reverse_sqa_s_rev is only valid for SQA / REV_SQA")
         if schedule is not None:
             raise ValueError("Cannot specify both schedule and reverse_sqa_s_rev")
-        rev_sched, rev_gamma, init_dict = _build_reverse_sqa_params(
+        rev_sched, rev_gamma, init_dict, warm_start_cost = _build_reverse_sqa_params(
             Q_scaled=Q_scaled,
             active_model=active_model,
             instance=instance,
@@ -318,6 +326,8 @@ def run_openjij_sampler(
     total_reads = 0
     valid_reads = 0
     valid_cost_sum = 0.0
+    equal_warm_reads = 0
+    strictly_better_reads = 0
     repair_success_reads = 0
     best_raw_cost: Optional[int] = None
     best_assignment: Optional[dict[int, int]] = None
@@ -351,6 +361,11 @@ def run_openjij_sampler(
             valid_reads += occ
             cost = move_cost(val.decoded_assignment, instance)
             valid_cost_sum += cost * occ
+            if warm_start_cost is not None:
+                if cost == warm_start_cost:
+                    equal_warm_reads += occ
+                elif cost < warm_start_cost:
+                    strictly_better_reads += occ
             if best_raw_cost is None or cost < best_raw_cost:
                 best_raw_cost = cost
                 best_assignment = dict(val.decoded_assignment)
@@ -389,6 +404,17 @@ def run_openjij_sampler(
         k: (f"<schedule:{len(v)}>" if k == "schedule" else (f"<init:{len(v)}>" if k == "initial_state" else v))
         for k, v in sample_kwargs.items()
     }
+
+    pct_equal_warm: Optional[float] = (
+        (100.0 * equal_warm_reads / total_reads)
+        if (warm_start_cost is not None and total_reads)
+        else None
+    )
+    pct_better_warm: Optional[float] = (
+        (100.0 * strictly_better_reads / total_reads)
+        if (warm_start_cost is not None and total_reads)
+        else None
+    )
 
     return RunRecord(
         dataset_id=instance.dataset_id,
@@ -434,6 +460,9 @@ def run_openjij_sampler(
         beta_mode=beta_mode,
         wall_to_conflict_ratio=active_model.wall_to_conflict_ratio,
         s_rev=float(reverse_sqa_s_rev) if reverse_sqa_s_rev is not None else None,
+        warm_start_cost=warm_start_cost,
+        pct_equal_to_warm_start=pct_equal_warm,
+        pct_strictly_better_than_warm_start=pct_better_warm,
         phase=phase,
         sampler_class=sampler_class,
         metadata={

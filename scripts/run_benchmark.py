@@ -13,7 +13,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import yaml
 
@@ -24,6 +24,7 @@ from rail_qubo import (
     build_one_hot_qubo,
     generate_congestion_instance,
     generate_instance,
+    make_dataset_id,
     max_interval_concurrency,
 )
 from rail_qubo.solvers import (
@@ -55,6 +56,9 @@ CSV_COLUMNS: list[str] = [
     "penalty_scale",
     "wall_to_conflict_ratio",
     "s_rev",
+    "warm_start_cost",
+    "pct_equal_to_warm_start",
+    "pct_strictly_better_than_warm_start",
     "status",
     "raw_feasibility_pct",
     "total_reads",
@@ -117,6 +121,60 @@ def _compute_gaps(
     return abs_gap, 100.0 * abs_gap / float(exact_opt_cost)
 
 
+def _norm_key_token(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, float):
+        if math.isnan(val):
+            return ""
+        return f"{val:.6g}"
+    s = str(val).strip()
+    if s == "" or s.lower() == "nan":
+        return ""
+    try:
+        f = float(s)
+        if math.isnan(f):
+            return ""
+        return f"{f:.6g}"
+    except ValueError:
+        return s
+
+
+def _make_row_key(
+    dataset_id: str,
+    solver: str,
+    repeat: Any,
+    num_sweeps: Any,
+    beta_mode: Any,
+    penalty_scale: Any,
+    wall_to_conflict_ratio: Any,
+    s_rev: Any,
+) -> tuple[str, ...]:
+    return (
+        str(dataset_id),
+        str(solver),
+        _norm_key_token(repeat),
+        _norm_key_token(num_sweeps),
+        str(beta_mode or ""),
+        _norm_key_token(penalty_scale),
+        _norm_key_token(wall_to_conflict_ratio),
+        _norm_key_token(s_rev),
+    )
+
+
+def _row_key_from_dict(row: Mapping[str, Any]) -> tuple[str, ...]:
+    return _make_row_key(
+        row["dataset_id"],
+        row["solver"],
+        row.get("repeat", ""),
+        row.get("num_sweeps", ""),
+        row.get("beta_mode", ""),
+        row.get("penalty_scale", ""),
+        row.get("wall_to_conflict_ratio", ""),
+        row.get("s_rev", ""),
+    )
+
+
 def _instance_base_fields(
     inst: Instance,
     max_conc: int,
@@ -163,6 +221,9 @@ def _row_from_assignment_result(
         "penalty_scale": math.nan,
         "wall_to_conflict_ratio": math.nan,
         "s_rev": math.nan,
+        "warm_start_cost": math.nan,
+        "pct_equal_to_warm_start": math.nan,
+        "pct_strictly_better_than_warm_start": math.nan,
         "status": res.status,
         "raw_feasibility_pct": 100.0 if res.is_feasible else 0.0,
         "total_reads": 1,
@@ -213,6 +274,15 @@ def _row_from_run_record(
         "penalty_scale": rec.penalty_scale,
         "wall_to_conflict_ratio": wall_ratio_label,
         "s_rev": rec.s_rev if rec.s_rev is not None else math.nan,
+        "warm_start_cost": rec.warm_start_cost if rec.warm_start_cost is not None else math.nan,
+        "pct_equal_to_warm_start": (
+            rec.pct_equal_to_warm_start if rec.pct_equal_to_warm_start is not None else math.nan
+        ),
+        "pct_strictly_better_than_warm_start": (
+            rec.pct_strictly_better_than_warm_start
+            if rec.pct_strictly_better_than_warm_start is not None
+            else math.nan
+        ),
         "status": rec.run_status,
         "raw_feasibility_pct": rec.raw_feasibility_pct,
         "total_reads": rec.total_reads,
@@ -267,6 +337,22 @@ def _parse_wall_ratios(anneal_cfg: dict[str, Any]) -> list[Optional[float]]:
     return parsed
 
 
+def _parse_beta_modes(anneal_cfg: dict[str, Any]) -> list[str]:
+    if "beta_modes" in anneal_cfg:
+        return [str(m) for m in anneal_cfg["beta_modes"]]
+    return [str(anneal_cfg.get("beta_mode", "auto"))]
+
+
+def _resolve_seeds_for_n(config: dict[str, Any], n_trains: int) -> list[int]:
+    by_n = config.get("seeds_by_n")
+    if isinstance(by_n, dict):
+        if n_trains in by_n:
+            return [int(s) for s in by_n[n_trains]]
+        if str(n_trains) in by_n:
+            return [int(s) for s in by_n[str(n_trains)]]
+    return [int(s) for s in config["seeds"]]
+
+
 def _resolve_sweeps_list(anneal_cfg: dict[str, Any], n_trains: int) -> list[int]:
     if "num_sweeps_list" in anneal_cfg:
         return [int(s) for s in anneal_cfg["num_sweeps_list"]]
@@ -279,14 +365,112 @@ def _resolve_sweeps_list(anneal_cfg: dict[str, Any], n_trains: int) -> list[int]
     return [int(anneal_cfg.get("num_sweeps", 300))]
 
 
-def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
+def _expected_instance_keys(
+    dataset_id: str,
+    solvers: list[str],
+    sweeps_list: list[int],
+    beta_modes: list[str],
+    penalty_scales: list[float],
+    wall_ratios: list[Optional[float]],
+    s_rev_values: list[float],
+    repeats: int,
+) -> list[tuple[str, ...]]:
+    keys: list[tuple[str, ...]] = []
+    for solver_name in solvers:
+        if solver_name in ("interval_greedy", "mrv_greedy", "exact_milp", "exact_cpsat"):
+            keys.append(_make_row_key(dataset_id, solver_name, 0, "", "", "", "", ""))
+        elif solver_name == "cat_sa":
+            for sweeps in sweeps_list:
+                for p_scale in penalty_scales:
+                    for repeat in range(repeats):
+                        keys.append(
+                            _make_row_key(
+                                dataset_id, solver_name, repeat, sweeps, "fixed", p_scale, "", ""
+                            )
+                        )
+        elif solver_name in ("oh_sa", "dw_sa", "oh_sqa", "dw_sqa"):
+            enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
+            ratios = wall_ratios if enc == "domain_wall" else [None]
+            for sweeps in sweeps_list:
+                for b_mode in beta_modes:
+                    for p_scale in penalty_scales:
+                        for w_ratio in ratios:
+                            r_label: Any = (
+                                "theoretical"
+                                if (enc == "domain_wall" and w_ratio is None)
+                                else (w_ratio if w_ratio is not None else "")
+                            )
+                            for repeat in range(repeats):
+                                keys.append(
+                                    _make_row_key(
+                                        dataset_id,
+                                        solver_name,
+                                        repeat,
+                                        sweeps,
+                                        b_mode,
+                                        p_scale,
+                                        r_label,
+                                        "",
+                                    )
+                                )
+        elif solver_name in ("oh_rev_sqa", "dw_rev_sqa"):
+            enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
+            ratios = wall_ratios if enc == "domain_wall" else [None]
+            for sweeps in sweeps_list:
+                for b_mode in beta_modes:
+                    for p_scale in penalty_scales:
+                        for w_ratio in ratios:
+                            r_label = (
+                                "theoretical"
+                                if (enc == "domain_wall" and w_ratio is None)
+                                else (w_ratio if w_ratio is not None else "")
+                            )
+                            for s_rev in s_rev_values:
+                                for repeat in range(repeats):
+                                    keys.append(
+                                        _make_row_key(
+                                            dataset_id,
+                                            solver_name,
+                                            repeat,
+                                            sweeps,
+                                            b_mode,
+                                            p_scale,
+                                            r_label,
+                                            s_rev,
+                                        )
+                                    )
+    return keys
+
+
+def run_benchmark(config: dict[str, Any], out_dir: Path, *, resume: bool = False) -> Path:
     """Execute the configured benchmark sweep and emit runs.csv + metadata.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
     runs_path = out_dir / "runs.csv"
     metadata_path = out_dir / "metadata.json"
 
+    completed_keys: set[tuple[str, ...]] = set()
+    cached_exact_opt: dict[str, Optional[int]] = {}
+    file_mode = "w"
+    write_header = True
+
+    if resume and runs_path.exists():
+        with runs_path.open("r", newline="", encoding="utf-8") as existing_f:
+            reader = csv.DictReader(existing_f)
+            if reader.fieldnames != CSV_COLUMNS:
+                raise ValueError(
+                    f"Cannot resume {runs_path}: CSV header mismatch. Expected {CSV_COLUMNS}, got {reader.fieldnames}"
+                )
+            for row in reader:
+                completed_keys.add(_row_key_from_dict(row))
+                ds_id = row["dataset_id"]
+                if row.get("exact_opt_cost"):
+                    cached_exact_opt[ds_id] = int(float(row["exact_opt_cost"]))
+        file_mode = "a"
+        write_header = False
+
     metadata: dict[str, Any] = {
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "resumed": bool(resume and not write_header),
         "git_commit": _git_commit_hash(),
         "python_version": sys.version.split()[0],
         "python_executable": sys.executable,
@@ -298,7 +482,6 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
     train_counts = [int(n) for n in config["train_counts"]]
-    seeds = [int(s) for s in config["seeds"]]
     solvers = [str(s) for s in config["solvers"]]
 
     target_utils = config.get("target_utilizations")
@@ -320,7 +503,7 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
     anneal_cfg = dict(config.get("annealing", {}))
     repeats = int(anneal_cfg.get("repeats", 1))
     num_reads = int(anneal_cfg.get("num_reads", 32))
-    beta_mode = str(anneal_cfg.get("beta_mode", "auto"))
+    beta_modes = _parse_beta_modes(anneal_cfg)
     beta_min = float(anneal_cfg.get("beta_min", 0.1))
     beta_max = float(anneal_cfg.get("beta_max", 5.0))
     penalty_scales = [float(p) for p in anneal_cfg.get("penalty_scales", [1.0])]
@@ -332,16 +515,38 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
     pause_fraction = float(rev_cfg.get("pause_fraction", 0.2))
     warm_start_source = str(rev_cfg.get("warm_start_source", "interval_greedy"))
 
-    with runs_path.open("w", newline="", encoding="utf-8") as csv_file:
+    with runs_path.open(file_mode, newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        csv_file.flush()
+        if write_header:
+            writer.writeheader()
+            csv_file.flush()
 
-        total_rows = 0
+        new_rows_written = 0
         for n in train_counts:
             sweeps_list = _resolve_sweeps_list(anneal_cfg, n)
+            seeds_for_n = _resolve_seeds_for_n(config, n)
             for difficulty, util_val in scenario_specs:
-                for seed in seeds:
+                for seed in seeds_for_n:
+                    if util_val is not None:
+                        u_pct = int(round(float(util_val) * 100))
+                        expected_ds_id = f"N{n}_U{u_pct:02d}_S{seed}"
+                    else:
+                        expected_ds_id = make_dataset_id(n, difficulty, seed)
+
+                    expected_keys = _expected_instance_keys(
+                        expected_ds_id,
+                        solvers,
+                        sweeps_list,
+                        beta_modes,
+                        penalty_scales,
+                        wall_ratios,
+                        s_rev_values,
+                        repeats,
+                    )
+                    if resume and all(k in completed_keys for k in expected_keys):
+                        print(f"Skipping completed {expected_ds_id}", flush=True)
+                        continue
+
                     if util_val is not None:
                         inst = generate_congestion_instance(
                             n_trains=n,
@@ -379,21 +584,24 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                         else inst.move_cost(inst.witness_assignment)
                     )
 
-                    milp_res = (
-                        exact_milp.solve(
-                            inst,
-                            time_limit_s=exact_time_limit_s,
-                            num_threads=num_threads,
-                            use_cliques=True,
-                        )
-                        if "exact_milp" in solvers
-                        else None
-                    )
-                    exact_opt_cost: Optional[int] = (
-                        milp_res.objective
-                        if (milp_res is not None and milp_res.status == "OPTIMAL")
-                        else None
-                    )
+                    milp_key = _make_row_key(inst.dataset_id, "exact_milp", 0, "", "", "", "", "")
+                    if "exact_milp" in solvers:
+                        if resume and milp_key in completed_keys and inst.dataset_id in cached_exact_opt:
+                            milp_res = None
+                            exact_opt_cost: Optional[int] = cached_exact_opt[inst.dataset_id]
+                        else:
+                            milp_res = exact_milp.solve(
+                                inst,
+                                time_limit_s=exact_time_limit_s,
+                                num_threads=num_threads,
+                                use_cliques=True,
+                            )
+                            exact_opt_cost = (
+                                milp_res.objective if milp_res.status == "OPTIMAL" else None
+                            )
+                    else:
+                        milp_res = None
+                        exact_opt_cost = cached_exact_opt.get(inst.dataset_id)
 
                     qubo_cache: dict[tuple[str, float, Optional[float]], QUBOModel] = {}
 
@@ -420,40 +628,51 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                     instance_rows: list[dict[str, Any]] = []
                     for solver_name in solvers:
                         if solver_name == "interval_greedy":
-                            instance_rows.append(
-                                _row_from_assignment_result(
-                                    inst, max_conc, mean_deg, solver_name, greedy_iv, exact_opt_cost
+                            key = _make_row_key(inst.dataset_id, solver_name, 0, "", "", "", "", "")
+                            if key not in completed_keys:
+                                instance_rows.append(
+                                    _row_from_assignment_result(
+                                        inst, max_conc, mean_deg, solver_name, greedy_iv, exact_opt_cost
+                                    )
                                 )
-                            )
                         elif solver_name == "mrv_greedy":
-                            assert greedy_mrv is not None
-                            instance_rows.append(
-                                _row_from_assignment_result(
-                                    inst, max_conc, mean_deg, solver_name, greedy_mrv, exact_opt_cost
+                            key = _make_row_key(inst.dataset_id, solver_name, 0, "", "", "", "", "")
+                            if key not in completed_keys:
+                                assert greedy_mrv is not None
+                                instance_rows.append(
+                                    _row_from_assignment_result(
+                                        inst, max_conc, mean_deg, solver_name, greedy_mrv, exact_opt_cost
+                                    )
                                 )
-                            )
                         elif solver_name == "exact_milp":
-                            assert milp_res is not None
-                            instance_rows.append(
-                                _row_from_assignment_result(
-                                    inst, max_conc, mean_deg, solver_name, milp_res, exact_opt_cost
+                            if milp_key not in completed_keys and milp_res is not None:
+                                instance_rows.append(
+                                    _row_from_assignment_result(
+                                        inst, max_conc, mean_deg, solver_name, milp_res, exact_opt_cost
+                                    )
                                 )
-                            )
                         elif solver_name == "exact_cpsat":
-                            cp_res = exact_cpsat.solve(
-                                inst,
-                                time_limit_s=exact_time_limit_s,
-                                num_threads=num_threads,
-                            )
-                            instance_rows.append(
-                                _row_from_assignment_result(
-                                    inst, max_conc, mean_deg, solver_name, cp_res, exact_opt_cost
+                            key = _make_row_key(inst.dataset_id, solver_name, 0, "", "", "", "", "")
+                            if key not in completed_keys:
+                                cp_res = exact_cpsat.solve(
+                                    inst,
+                                    time_limit_s=exact_time_limit_s,
+                                    num_threads=num_threads,
                                 )
-                            )
+                                instance_rows.append(
+                                    _row_from_assignment_result(
+                                        inst, max_conc, mean_deg, solver_name, cp_res, exact_opt_cost
+                                    )
+                                )
                         elif solver_name == "cat_sa":
                             for sweeps in sweeps_list:
                                 for p_scale in penalty_scales:
                                     for repeat in range(repeats):
+                                        key = _make_row_key(
+                                            inst.dataset_id, solver_name, repeat, sweeps, "fixed", p_scale, "", ""
+                                        )
+                                        if key in completed_keys:
+                                            continue
                                         s_seed = sampler_seed(inst.derived_seed, "SA", repeat)
                                         rec = solve_categorical_sa(
                                             inst,
@@ -478,78 +697,42 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                                 wall_ratios if enc == "domain_wall" else [None]
                             )
                             for sweeps in sweeps_list:
-                                for p_scale in penalty_scales:
-                                    for w_ratio in ratios_for_solver:
-                                        model = _get_qubo(enc, p_scale, w_ratio)
-                                        ratio_label: Any = (
-                                            "theoretical"
-                                            if (enc == "domain_wall" and w_ratio is None)
-                                            else (w_ratio if w_ratio is not None else math.nan)
-                                        )
-                                        for repeat in range(repeats):
-                                            s_seed = sampler_seed(inst.derived_seed, alg, repeat)
-                                            rec = run_openjij_sampler(
-                                                model,
-                                                inst,
-                                                alg,
-                                                num_reads=num_reads,
-                                                num_sweeps=sweeps,
-                                                seed=s_seed,
-                                                repeat=repeat,
-                                                beta_mode=beta_mode,  # type: ignore[arg-type]
-                                                beta_range=(beta_min, beta_max) if beta_mode != "auto" else None,
-                                                run_repair=run_repair,
+                                for b_mode in beta_modes:
+                                    for p_scale in penalty_scales:
+                                        for w_ratio in ratios_for_solver:
+                                            ratio_label: Any = (
+                                                "theoretical"
+                                                if (enc == "domain_wall" and w_ratio is None)
+                                                else (w_ratio if w_ratio is not None else math.nan)
                                             )
-                                            rec_logged = dataclasses.replace(
-                                                rec,
-                                                penalty_scale=p_scale,
-                                            )
-                                            instance_rows.append(
-                                                _row_from_run_record(
-                                                    inst,
-                                                    max_conc,
-                                                    mean_deg,
-                                                    solver_name,
-                                                    rec_logged,
-                                                    exact_opt_cost,
-                                                    qubo_model=model,
-                                                    wall_ratio_label=ratio_label,
-                                                )
-                                            )
-                        elif solver_name in ("oh_rev_sqa", "dw_rev_sqa"):
-                            enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
-                            ratios_for_solver = wall_ratios if enc == "domain_wall" else [None]
-                            for sweeps in sweeps_list:
-                                for p_scale in penalty_scales:
-                                    for w_ratio in ratios_for_solver:
-                                        model = _get_qubo(enc, p_scale, w_ratio)
-                                        ratio_label = (
-                                            "theoretical"
-                                            if (enc == "domain_wall" and w_ratio is None)
-                                            else (w_ratio if w_ratio is not None else math.nan)
-                                        )
-                                        for s_rev in s_rev_values:
                                             for repeat in range(repeats):
-                                                s_seed = sampler_seed(inst.derived_seed, "SQA", repeat)
+                                                key = _make_row_key(
+                                                    inst.dataset_id,
+                                                    solver_name,
+                                                    repeat,
+                                                    sweeps,
+                                                    b_mode,
+                                                    p_scale,
+                                                    ratio_label,
+                                                    "",
+                                                )
+                                                if key in completed_keys:
+                                                    continue
+                                                model = _get_qubo(enc, p_scale, w_ratio)
+                                                s_seed = sampler_seed(inst.derived_seed, alg, repeat)
                                                 rec = run_openjij_sampler(
                                                     model,
                                                     inst,
-                                                    "SQA",
+                                                    alg,
                                                     num_reads=num_reads,
                                                     num_sweeps=sweeps,
                                                     seed=s_seed,
                                                     repeat=repeat,
-                                                    beta_mode=beta_mode,  # type: ignore[arg-type]
-                                                    beta_range=(beta_min, beta_max) if beta_mode != "auto" else None,
-                                                    reverse_sqa_s_rev=s_rev,
-                                                    pause_fraction=pause_fraction,
-                                                    warm_start_source=warm_start_source,
+                                                    beta_mode=b_mode,  # type: ignore[arg-type]
+                                                    beta_range=(beta_min, beta_max) if b_mode != "auto" else None,
                                                     run_repair=run_repair,
                                                 )
-                                                rec_logged = dataclasses.replace(
-                                                    rec,
-                                                    penalty_scale=p_scale,
-                                                )
+                                                rec_logged = dataclasses.replace(rec, penalty_scale=p_scale)
                                                 instance_rows.append(
                                                     _row_from_run_record(
                                                         inst,
@@ -562,16 +745,74 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                                                         wall_ratio_label=ratio_label,
                                                     )
                                                 )
+                        elif solver_name in ("oh_rev_sqa", "dw_rev_sqa"):
+                            enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
+                            ratios_for_solver = wall_ratios if enc == "domain_wall" else [None]
+                            for sweeps in sweeps_list:
+                                for b_mode in beta_modes:
+                                    for p_scale in penalty_scales:
+                                        for w_ratio in ratios_for_solver:
+                                            ratio_label = (
+                                                "theoretical"
+                                                if (enc == "domain_wall" and w_ratio is None)
+                                                else (w_ratio if w_ratio is not None else math.nan)
+                                            )
+                                            for s_rev in s_rev_values:
+                                                for repeat in range(repeats):
+                                                    key = _make_row_key(
+                                                        inst.dataset_id,
+                                                        solver_name,
+                                                        repeat,
+                                                        sweeps,
+                                                        b_mode,
+                                                        p_scale,
+                                                        ratio_label,
+                                                        s_rev,
+                                                    )
+                                                    if key in completed_keys:
+                                                        continue
+                                                    model = _get_qubo(enc, p_scale, w_ratio)
+                                                    s_seed = sampler_seed(inst.derived_seed, "SQA", repeat)
+                                                    rec = run_openjij_sampler(
+                                                        model,
+                                                        inst,
+                                                        "SQA",
+                                                        num_reads=num_reads,
+                                                        num_sweeps=sweeps,
+                                                        seed=s_seed,
+                                                        repeat=repeat,
+                                                        beta_mode=b_mode,  # type: ignore[arg-type]
+                                                        beta_range=(beta_min, beta_max) if b_mode != "auto" else None,
+                                                        reverse_sqa_s_rev=s_rev,
+                                                        pause_fraction=pause_fraction,
+                                                        warm_start_source=warm_start_source,
+                                                        run_repair=run_repair,
+                                                    )
+                                                    rec_logged = dataclasses.replace(rec, penalty_scale=p_scale)
+                                                    instance_rows.append(
+                                                        _row_from_run_record(
+                                                            inst,
+                                                            max_conc,
+                                                            mean_deg,
+                                                            solver_name,
+                                                            rec_logged,
+                                                            exact_opt_cost,
+                                                            qubo_model=model,
+                                                            wall_ratio_label=ratio_label,
+                                                        )
+                                                    )
                         else:
                             raise ValueError(f"Unknown solver in config: {solver_name!r}")
 
                     for row in instance_rows:
                         writer.writerow({k: _csv_cell(row[k]) for k in CSV_COLUMNS})
+                        completed_keys.add(_row_key_from_dict(row))
                     csv_file.flush()
-                    total_rows += len(instance_rows)
+                    new_rows_written += len(instance_rows)
 
     metadata["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
-    metadata["total_rows"] = total_rows
+    metadata["new_rows_written"] = new_rows_written
+    metadata["total_completed_keys"] = len(completed_keys)
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return runs_path
 
@@ -580,12 +821,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run rail-qubo benchmark sweep.")
     parser.add_argument("--config", required=True, type=Path, help="Path to YAML config file.")
     parser.add_argument("--out-dir", required=True, type=Path, help="Output directory.")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an existing out-dir/runs.csv by skipping already-logged keys.",
+    )
     args = parser.parse_args(argv)
 
     with args.config.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    runs_path = run_benchmark(config, args.out_dir)
+    runs_path = run_benchmark(config, args.out_dir, resume=args.resume)
     print(f"Benchmark complete. Wrote {runs_path}")
     return 0
 

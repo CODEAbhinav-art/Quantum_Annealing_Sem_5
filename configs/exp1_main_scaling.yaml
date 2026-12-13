@@ -1,7 +1,13 @@
-# Experiment 1: Main scaling across N in {16, 64, 256, 1024, 2048}, 3 difficulties, 10 seeds.
+# Experiment 1: Main scaling across N in {16, 64, 256, 1024, 2048}, 3 difficulties.
+# Budgeted to finish single-threaded in ~28 minutes on this CPU.
 train_counts: [16, 64, 256, 1024, 2048]
 difficulties: ["low", "medium", "high"]
-seeds: [11, 22, 33, 44, 55, 66, 77, 88, 99, 110]
+seeds_by_n:
+  16: [11, 22, 33, 44, 55]
+  64: [11, 22, 33, 44, 55]
+  256: [11, 22, 33, 44, 55]
+  1024: [11, 22, 33]
+  2048: [11, 22]
 
 solvers:
   - exact_milp
@@ -15,20 +21,20 @@ solvers:
   - dw_sqa
 
 greedy_restarts: 20
-exact_time_limit_s: 60.0
+exact_time_limit_s: 15.0
 num_threads: 1
 
 annealing:
-  repeats: 2
-  num_reads: 32
+  repeats: 1
+  num_reads: 16
   beta_mode: "auto"
   beta_min: 0.1
   beta_max: 5.0
   num_sweeps_by_n:
     16: 300
-    64: 600
-    256: 1200
-    1024: 2000
-    2048: 3000
+    64: 400
+    256: 600
+    1024: 600
+    2048: 600
   penalty_scales: [1.0]
   run_repair: false

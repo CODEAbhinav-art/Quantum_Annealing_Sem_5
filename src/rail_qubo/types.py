@@ -210,6 +210,9 @@ class RunRecord:
     beta_mode: str = "auto"
     wall_to_conflict_ratio: Optional[float] = None
     s_rev: Optional[float] = None
+    warm_start_cost: Optional[int] = None
+    pct_equal_to_warm_start: Optional[float] = None
+    pct_strictly_better_than_warm_start: Optional[float] = None
     phase: str = "MAIN"
     sampler_class: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
