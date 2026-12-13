@@ -1,0 +1,32 @@
+# Experiment 3: Fixed N=128 congestion scaling across target_utilization in [0.40..0.95].
+train_counts: [128]
+target_utilizations: [0.40, 0.55, 0.70, 0.85, 0.95]
+congestion_max_delay: 10
+congestion_dwell_range: [15, 25]
+congestion_nominal_agreement: 0.55
+seeds: [11, 22, 33, 44, 55, 66, 77, 88, 99, 110]
+
+solvers:
+  - exact_milp
+  - exact_cpsat
+  - interval_greedy
+  - mrv_greedy
+  - cat_sa
+  - oh_sa
+  - dw_sa
+  - oh_sqa
+  - dw_sqa
+
+greedy_restarts: 20
+exact_time_limit_s: 60.0
+num_threads: 1
+
+annealing:
+  repeats: 2
+  num_reads: 32
+  num_sweeps: 800
+  beta_mode: "auto"
+  beta_min: 0.1
+  beta_max: 5.0
+  penalty_scales: [1.0]
+  run_repair: false

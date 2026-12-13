@@ -1,0 +1,32 @@
+# Experiment 4: Forward SQA vs Greedy-warm-started Reverse-SQA across s_rev in [0.5, 0.7, 0.85, 0.95].
+train_counts: [64, 256]
+difficulties: ["medium", "high"]
+seeds: [11, 22, 33, 44, 55]
+
+solvers:
+  - exact_milp
+  - interval_greedy
+  - oh_sqa
+  - dw_sqa
+  - oh_rev_sqa
+  - dw_rev_sqa
+
+greedy_restarts: 20
+exact_time_limit_s: 60.0
+num_threads: 1
+
+annealing:
+  repeats: 2
+  num_reads: 32
+  num_sweeps: 600
+  beta_mode: "auto"
+  beta_min: 0.1
+  beta_max: 5.0
+  penalty_scales: [1.0]
+  wall_to_conflict_ratios: [3.0, "theoretical"]
+  run_repair: false
+
+reverse_sqa:
+  s_rev_values: [0.5, 0.7, 0.85, 0.95]
+  pause_fraction: 0.2
+  warm_start_source: "interval_greedy"

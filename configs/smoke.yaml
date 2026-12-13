@@ -12,6 +12,7 @@ solvers:
   - dw_sa
   - oh_sqa
   - dw_sqa
+  - oh_rev_sqa
 
 greedy_restarts: 20
 exact_time_limit_s: 30.0
@@ -21,7 +22,14 @@ annealing:
   repeats: 1
   num_reads: 32
   num_sweeps: 300
+  beta_mode: "auto"
   beta_min: 0.1
   beta_max: 5.0
   penalty_scales: [1.0]
+  wall_to_conflict_ratios: [3.0, "theoretical"]
   run_repair: false
+
+reverse_sqa:
+  s_rev_values: [0.7]
+  pause_fraction: 0.2
+  warm_start_source: "interval_greedy"

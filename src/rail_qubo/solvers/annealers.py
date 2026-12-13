@@ -1,23 +1,25 @@
-"""OpenJij SA and SQA sampler wrappers with QUBO normalization and violation telemetry."""
+"""OpenJij SA, SQA, and Reverse-SQA sampler wrappers with QUBO normalization and diagnostics."""
 
 from __future__ import annotations
 
 import json
 import math
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Literal, Mapping, Optional, Sequence
 
 from ..qubo import (
     build_domain_wall_qubo,
     build_one_hot_qubo,
+    encode_assignment,
     evaluate_qubo,
     normalize_qubo,
 )
 from ..types import Instance, QUBOModel, RunRecord
 from ..validator import move_cost, validate_qubo_sample
-from .greedy import repair_from_sample
+from .greedy import repair_from_sample, solve_greedy_interval, solve_greedy_mrv
 
 DEFAULT_SEED_BASE = 1010000
+BetaMode = Literal["auto", "fixed", "scale_matched"]
 
 
 def sampler_seed(
@@ -44,9 +46,11 @@ def _create_openjij_sampler(algorithm: str) -> Any:
     alg = algorithm.upper()
     if alg == "SA":
         return oj.SASampler()
-    if alg == "SQA":
+    if alg in ("SQA", "REV_SQA"):
         return oj.SQASampler()
-    raise ValueError(f"Unknown annealing algorithm: {algorithm!r}. Expected 'SA' or 'SQA'.")
+    raise ValueError(
+        f"Unknown annealing algorithm: {algorithm!r}. Expected 'SA', 'SQA', or 'REV_SQA'."
+    )
 
 
 def _normalize_openjij_schedule(
@@ -71,7 +75,7 @@ def _normalize_openjij_schedule(
             out_sa.append((float(entry[0]), int(entry[1])))
         return out_sa
 
-    if alg == "SQA":
+    if alg in ("SQA", "REV_SQA"):
         out_sqa: list[tuple[Any, ...]] = []
         for entry in schedule:
             if not isinstance(entry, (tuple, list)):
@@ -91,13 +95,17 @@ def _normalize_openjij_schedule(
     raise ValueError(f"Unknown annealing algorithm: {algorithm!r}")
 
 
-def _apply_penalty_scale(
+def _resolve_model(
     model: QUBOModel,
     instance: Instance,
     penalty_scale: float,
+    wall_to_conflict_ratio: Optional[float],
 ) -> QUBOModel:
-    """Rebuild model with uniform penalty_scale multiplier when penalty_scale != 1.0."""
-    if abs(penalty_scale - 1.0) <= 1e-12:
+    """Rebuild model when penalty_scale != 1.0 or wall_to_conflict_ratio is explicitly set."""
+    needs_rebuild = abs(penalty_scale - 1.0) > 1e-12 or (
+        wall_to_conflict_ratio is not None and model.encoding == "domain_wall"
+    )
+    if not needs_rebuild:
         return model
     if model.encoding == "one_hot":
         return build_one_hot_qubo(
@@ -111,9 +119,106 @@ def _apply_penalty_scale(
             instance,
             model.feasible_upper_bound,
             conflict_multiplier=penalty_scale,
-            wall_multiplier=penalty_scale,
+            wall_multiplier=penalty_scale if wall_to_conflict_ratio is None else 1.0,
+            wall_to_conflict_ratio=wall_to_conflict_ratio,
         )
     raise ValueError(f"Unsupported encoding for penalty scaling: {model.encoding!r}")
+
+
+def _estimate_auto_sqa_beta(Q_scaled: Mapping[tuple[str, str], float], num_sweeps: int) -> float:
+    """Estimate cold-end SQA beta (trotter=8) from normalized QUBO energy quantiles."""
+    import openjij as oj
+    from openjij.sampler.sa_sampler import geometric_ising_beta_schedule
+
+    bqm = oj.BinaryQuadraticModel.from_qubo(dict(Q_scaled))
+    ising_graph, _ = bqm.get_cxxjij_ising_graph()
+    _, beta_rng = geometric_ising_beta_schedule(
+        cxxgraph=ising_graph,
+        num_sweeps=max(2, int(num_sweeps)),
+        from_qubo=True,
+        use_quantiles=True,
+    )
+    # beta_rng[0] is beta_max per classical spin; SQA uses beta_cl = s * beta / trotter (trotter=8).
+    return float(min(8.0 * float(beta_rng[0]), 1e6))
+
+
+def _build_reverse_sqa_params(
+    *,
+    Q_scaled: Mapping[tuple[str, str], float],
+    active_model: QUBOModel,
+    instance: Instance,
+    num_sweeps: int,
+    s_rev: float,
+    pause_fraction: float,
+    warm_start_source: Optional[str],
+    initial_state: Optional[Mapping[str, int]],
+    beta_mode: BetaMode,
+    beta_range: Optional[tuple[float, float]],
+) -> tuple[list[tuple[float, float, int]], float, dict[str, int]]:
+    """Build Reverse-SQA schedule [(s, beta, steps), ...], gamma, and binary initial_state."""
+    if not 0.0 < s_rev < 1.0:
+        raise ValueError(f"reverse_sqa_s_rev must be in (0, 1), got {s_rev}")
+    if not 0.0 <= pause_fraction < 1.0:
+        raise ValueError(f"pause_fraction must be in [0, 1), got {pause_fraction}")
+
+    if initial_state is not None:
+        init_dict = {v: int(initial_state.get(v, 0)) for v in active_model.variables}
+    else:
+        source = (warm_start_source or "interval_greedy").lower()
+        warm_assign: Optional[dict[int, int]] = None
+        if source == "interval_greedy":
+            res = solve_greedy_interval(instance, seed=instance.derived_seed + 5, restarts=20)
+            if res.is_feasible:
+                warm_assign = res.assignment
+        elif source == "mrv_greedy":
+            res = solve_greedy_mrv(instance, seed=instance.derived_seed + 105, restarts=20)
+            if res.is_feasible:
+                warm_assign = res.assignment
+            else:
+                res2 = solve_greedy_interval(instance, seed=instance.derived_seed + 5, restarts=20)
+                if res2.is_feasible:
+                    warm_assign = res2.assignment
+        elif source == "witness":
+            warm_assign = instance.witness_assignment
+        else:
+            raise ValueError(f"Unknown warm_start_source: {warm_start_source!r}")
+
+        if warm_assign is None:
+            warm_assign = instance.witness_assignment
+        init_dict = encode_assignment(warm_assign, active_model)
+
+    if beta_mode == "auto":
+        beta_sqa = _estimate_auto_sqa_beta(Q_scaled, num_sweeps)
+    elif beta_mode == "fixed":
+        b_max = float(beta_range[1]) if beta_range is not None else 5.0
+        beta_sqa = 8.0 * b_max
+    elif beta_mode == "scale_matched":
+        b_max = float(beta_range[1]) if beta_range is not None else 5.0
+        max_abs = active_model.diagnostics.max_abs_coefficient if active_model.diagnostics else 1.0
+        beta_sqa = 8.0 * b_max * max_abs
+    else:
+        raise ValueError(f"Unknown beta_mode: {beta_mode!r}")
+
+    total_sweeps = max(3, int(num_sweeps))
+    pause_steps = int(round(total_sweeps * float(pause_fraction)))
+    remaining = max(2, total_sweeps - pause_steps)
+    ramp_down = max(1, remaining // 2)
+    ramp_up = max(1, remaining - ramp_down)
+
+    sched: list[tuple[float, float, int]] = []
+    for k in range(1, ramp_down + 1):
+        s_val = 1.0 - (1.0 - float(s_rev)) * (k / ramp_down)
+        sched.append((float(s_val), beta_sqa, 1))
+    if pause_steps > 0:
+        sched.append((float(s_rev), beta_sqa, int(pause_steps)))
+    for k in range(1, ramp_up + 1):
+        s_val = float(s_rev) + (1.0 - float(s_rev)) * (k / ramp_up)
+        sched.append((float(s_val), beta_sqa, 1))
+
+    # Scale gamma so transverse field beta_cl * gamma * (1 - s_rev) stays well-conditioned (~O(1))
+    beta_cl = beta_sqa / 8.0
+    gamma = float(max(1e-4, 1.0 / max(beta_cl * max(1.0 - float(s_rev), 0.05), 1e-4)))
+    return sched, gamma, init_dict
 
 
 def run_openjij_sampler(
@@ -127,15 +232,26 @@ def run_openjij_sampler(
     repeat: int = 0,
     phase: str = "MAIN",
     penalty_scale: float = 1.0,
+    wall_to_conflict_ratio: Optional[float] = None,
+    beta_mode: BetaMode = "auto",
     beta_range: Optional[tuple[float, float]] = None,
     schedule: Optional[Sequence[Any]] = None,
+    reverse_sqa_s_rev: Optional[float] = None,
+    pause_fraction: float = 0.2,
+    warm_start_source: Optional[str] = "interval_greedy",
+    initial_state: Optional[Mapping[str, int]] = None,
     run_repair: bool = False,
     repair_restarts: int = 5,
     sampler: Optional[Any] = None,
 ) -> RunRecord:
-    """Run OpenJij SA or SQA on a normalized QUBO and collect raw violation diagnostics."""
+    """Run OpenJij SA, SQA, or Reverse-SQA on a normalized QUBO and collect violation diagnostics."""
     alg = algorithm.upper()
-    active_model = _apply_penalty_scale(model, instance, float(penalty_scale))
+    if beta_mode not in ("auto", "fixed", "scale_matched"):
+        raise ValueError(f"Unknown beta_mode: {beta_mode!r}")
+
+    active_model = _resolve_model(
+        model, instance, float(penalty_scale), wall_to_conflict_ratio
+    )
     active_sampler = sampler if sampler is not None else _create_openjij_sampler(alg)
     Q_scaled, offset_scaled, scale = normalize_qubo(active_model.Q, active_model.offset)
 
@@ -143,15 +259,51 @@ def run_openjij_sampler(
         "num_reads": int(num_reads),
         "seed": int(seed),
     }
-    if schedule is not None:
-        if beta_range is not None:
-            raise ValueError("Cannot specify both schedule and beta_range")
+
+    if reverse_sqa_s_rev is not None:
+        if alg not in ("SQA", "REV_SQA"):
+            raise ValueError("reverse_sqa_s_rev is only valid for SQA / REV_SQA")
+        if schedule is not None:
+            raise ValueError("Cannot specify both schedule and reverse_sqa_s_rev")
+        rev_sched, rev_gamma, init_dict = _build_reverse_sqa_params(
+            Q_scaled=Q_scaled,
+            active_model=active_model,
+            instance=instance,
+            num_sweeps=num_sweeps,
+            s_rev=float(reverse_sqa_s_rev),
+            pause_fraction=float(pause_fraction),
+            warm_start_source=warm_start_source,
+            initial_state=initial_state,
+            beta_mode=beta_mode,
+            beta_range=beta_range,
+        )
+        sample_kwargs["schedule"] = rev_sched
+        sample_kwargs["gamma"] = rev_gamma
+        sample_kwargs["initial_state"] = init_dict
+        alg_label = "REV_SQA"
+    elif schedule is not None:
         sample_kwargs["schedule"] = _normalize_openjij_schedule(alg, schedule)
+        if initial_state is not None:
+            sample_kwargs["initial_state"] = dict(initial_state)
+        alg_label = alg
     else:
         sample_kwargs["num_sweeps"] = int(num_sweeps)
-        if beta_range is not None:
-            sample_kwargs["beta_min"] = float(beta_range[0])
-            sample_kwargs["beta_max"] = float(beta_range[1])
+        if initial_state is not None:
+            sample_kwargs["initial_state"] = dict(initial_state)
+        if beta_mode == "fixed":
+            b_min, b_max = beta_range if beta_range is not None else (0.1, 5.0)
+            sample_kwargs["beta_min"] = float(b_min)
+            sample_kwargs["beta_max"] = float(b_max)
+        elif beta_mode == "scale_matched":
+            b_min, b_max = beta_range if beta_range is not None else (0.1, 5.0)
+            pre_max_abs = (
+                active_model.diagnostics.max_abs_coefficient
+                if active_model.diagnostics is not None
+                else 1.0
+            )
+            sample_kwargs["beta_min"] = float(b_min) * pre_max_abs
+            sample_kwargs["beta_max"] = float(b_max) * pre_max_abs
+        alg_label = alg
 
     sampler_class = f"{active_sampler.__class__.__module__}.{active_sampler.__class__.__name__}"
 
@@ -232,13 +384,19 @@ def run_openjij_sampler(
         (mean_repaired_sum / repair_success_reads) if (run_repair and repair_success_reads) else None
     )
 
+    # Avoid serializing huge initial_state/schedule dicts in metadata if not needed
+    kwargs_log = {
+        k: (f"<schedule:{len(v)}>" if k == "schedule" else (f"<init:{len(v)}>" if k == "initial_state" else v))
+        for k, v in sample_kwargs.items()
+    }
+
     return RunRecord(
         dataset_id=instance.dataset_id,
         n_trains=instance.n_trains,
         difficulty=instance.difficulty,
         seed=instance.seed,
         encoding=active_model.encoding,
-        algorithm=alg,
+        algorithm=alg_label,
         repeat=int(repeat),
         sampler_seed=int(seed),
         num_reads=int(num_reads),
@@ -273,11 +431,14 @@ def run_openjij_sampler(
         min_total_violations=min_total_violations,
         unique_solutions=len(unique_bitstring_set),
         penalty_scale=float(penalty_scale),
+        beta_mode=beta_mode,
+        wall_to_conflict_ratio=active_model.wall_to_conflict_ratio,
+        s_rev=float(reverse_sqa_s_rev) if reverse_sqa_s_rev is not None else None,
         phase=phase,
         sampler_class=sampler_class,
         metadata={
             "offset_scaled": offset_scaled,
-            "sample_kwargs_json": json.dumps(sample_kwargs, sort_keys=True),
+            "sample_kwargs_json": json.dumps(kwargs_log, sort_keys=True),
             "response_info_json": json.dumps(response_info, sort_keys=True, default=repr),
         },
     )

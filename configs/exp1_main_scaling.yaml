@@ -1,0 +1,34 @@
+# Experiment 1: Main scaling across N in {16, 64, 256, 1024, 2048}, 3 difficulties, 10 seeds.
+train_counts: [16, 64, 256, 1024, 2048]
+difficulties: ["low", "medium", "high"]
+seeds: [11, 22, 33, 44, 55, 66, 77, 88, 99, 110]
+
+solvers:
+  - exact_milp
+  - exact_cpsat
+  - interval_greedy
+  - mrv_greedy
+  - cat_sa
+  - oh_sa
+  - dw_sa
+  - oh_sqa
+  - dw_sqa
+
+greedy_restarts: 20
+exact_time_limit_s: 60.0
+num_threads: 1
+
+annealing:
+  repeats: 2
+  num_reads: 32
+  beta_mode: "auto"
+  beta_min: 0.1
+  beta_max: 5.0
+  num_sweeps_by_n:
+    16: 300
+    64: 600
+    256: 1200
+    1024: 2000
+    2048: 3000
+  penalty_scales: [1.0]
+  run_repair: false

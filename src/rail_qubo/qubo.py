@@ -207,14 +207,20 @@ def build_domain_wall_qubo(
     *,
     conflict_multiplier: float = 1.0,
     wall_multiplier: float = 1.0,
+    wall_penalty_override: Optional[float] = None,
+    wall_to_conflict_ratio: Optional[float] = None,
 ) -> QUBOModel:
     """Build the train-specific domain-wall QUBO model.
 
     Theoretical penalty baselines:
       lambda_C = U + 1
       lambda_W = (U + 1) * (R_max + 1) * Delta_max + U + 2
-    Optionally scaled by ``conflict_multiplier`` and ``wall_multiplier``.
+    Optionally scaled by ``conflict_multiplier`` and ``wall_multiplier``, or overridden
+    explicitly via ``wall_penalty_override`` or ``wall_to_conflict_ratio`` (where
+    ``lambda_W = wall_to_conflict_ratio * lambda_C * wall_multiplier``).
     """
+    if wall_penalty_override is not None and wall_to_conflict_ratio is not None:
+        raise ValueError("Specify at most one of wall_penalty_override and wall_to_conflict_ratio")
     n = instance.n_trains
     u = int(feasible_upper_bound)
     if u < 0:
@@ -264,8 +270,16 @@ def build_domain_wall_qubo(
                 lam_conflict,
             )
 
-    theoretical_wall = base_conflict * float(max_wall_rises + 1) * float(max_degree) + float(u) + 2.0
-    lambda_wall = theoretical_wall * float(wall_multiplier)
+    if wall_penalty_override is not None:
+        lambda_wall = float(wall_penalty_override) * float(wall_multiplier)
+        actual_ratio: Optional[float] = lambda_wall / lam_conflict
+    elif wall_to_conflict_ratio is not None:
+        lambda_wall = float(wall_to_conflict_ratio) * lam_conflict * float(wall_multiplier)
+        actual_ratio = float(wall_to_conflict_ratio) * float(wall_multiplier)
+    else:
+        theoretical_wall = base_conflict * float(max_wall_rises + 1) * float(max_degree) + float(u) + 2.0
+        lambda_wall = theoretical_wall * float(wall_multiplier)
+        actual_ratio = None
     if not (math.isfinite(lambda_wall) and lambda_wall > 0.0):
         raise ValueError("Wall penalty must be a positive finite number")
 
@@ -288,6 +302,7 @@ def build_domain_wall_qubo(
         feasible_upper_bound=u,
         lambda_conflict=lam_conflict,
         lambda_wall=lambda_wall,
+        wall_to_conflict_ratio=actual_ratio,
         max_conflict_degree=max_degree,
         max_wall_rises_per_train=max_wall_rises,
         bits=bits,

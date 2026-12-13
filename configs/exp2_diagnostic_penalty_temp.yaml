@@ -1,0 +1,28 @@
+# Experiment 2: Penalty scale, Domain-Wall wall_to_conflict_ratio, and sweep-budget diagnostics.
+train_counts: [64, 256]
+difficulties: ["medium"]
+seeds: [11, 22, 33, 44, 55]
+
+solvers:
+  - exact_milp
+  - interval_greedy
+  - cat_sa
+  - oh_sa
+  - dw_sa
+  - oh_sqa
+  - dw_sqa
+
+greedy_restarts: 20
+exact_time_limit_s: 60.0
+num_threads: 1
+
+annealing:
+  repeats: 1
+  num_reads: 32
+  beta_mode: "auto"
+  beta_min: 0.1
+  beta_max: 5.0
+  num_sweeps_list: [300, 1000, 3000]
+  penalty_scales: [0.05, 0.1, 0.25, 0.5, 1.0, 2.0]
+  wall_to_conflict_ratios: [1.5, 3.0, 5.0, "theoretical"]
+  run_repair: false

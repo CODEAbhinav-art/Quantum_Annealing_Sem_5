@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import math
+import random
 import time
 from typing import Optional
-
-import numpy as np
 
 from ..types import Instance, RunRecord
 from ..validator import move_cost, validate_assignment
@@ -84,6 +83,7 @@ def solve_categorical_sa(
     neighbours: list[tuple[int, ...]] = [tuple(nbrs) for nbrs in adj]
 
     eligible_by_train = [t.eligible_platforms for t in instance.trains]
+    elig_lengths = [len(el) for el in eligible_by_train]
     nominal_by_train = [t.nominal_platform for t in instance.trains]
 
     if num_sweeps == 1:
@@ -95,7 +95,10 @@ def solve_categorical_sa(
             for s in range(num_sweeps)
         ]
 
-    rng = np.random.default_rng(int(seed))
+    py_rng = random.Random(int(seed))
+    randrange = py_rng.randrange
+    rand_float = py_rng.random
+    math_exp = math.exp
 
     valid_reads = 0
     best_raw_cost: Optional[int] = None
@@ -110,20 +113,19 @@ def solve_categorical_sa(
     unique_vectors: set[tuple[int, ...]] = set()
 
     for _read in range(int(num_reads)):
-        z = [int(eligible_by_train[i][int(rng.integers(0, len(eligible_by_train[i])))]) for i in range(n)]
+        z = [eligible_by_train[i][randrange(elig_lengths[i])] for i in range(n)]
         cur_move, cur_conflicts = _compute_conflicts_and_move(z, instance, neighbours)
 
         for beta in betas:
+            neg_beta = -beta
             for _step in range(n):
-                i = int(rng.integers(0, n))
-                elig = eligible_by_train[i]
-                k_elig = len(elig)
+                i = randrange(n)
+                k_elig = elig_lengths[i]
                 if k_elig <= 1:
                     continue
+                elig = eligible_by_train[i]
                 old_p = z[i]
-                # Uniformly sample an alternative platform in P_i \ {old_p}
-                alt_idx = int(rng.integers(0, k_elig - 1))
-                new_p = elig[alt_idx]
+                new_p = elig[randrange(k_elig - 1)]
                 if new_p == old_p:
                     new_p = elig[k_elig - 1]
 
@@ -139,9 +141,9 @@ def solve_categorical_sa(
                     elif zj == new_p:
                         new_c += 1
                 delta_conflicts = new_c - old_c
-                delta_e = float(delta_move) + effective_lambda * float(delta_conflicts)
+                delta_e = delta_move + effective_lambda * delta_conflicts
 
-                if delta_e <= 0.0 or float(rng.random()) < math.exp(-beta * delta_e):
+                if delta_e <= 0.0 or rand_float() < math_exp(neg_beta * delta_e):
                     z[i] = new_p
                     cur_move += delta_move
                     cur_conflicts += delta_conflicts
@@ -201,6 +203,7 @@ def solve_categorical_sa(
         min_total_violations=min_total_violations,
         unique_solutions=len(unique_vectors),
         penalty_scale=float(penalty_scale),
+        beta_mode="fixed",
         phase=phase,
         sampler_class="rail_qubo.solvers.cat_sa.solve_categorical_sa",
         metadata={

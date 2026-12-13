@@ -150,6 +150,7 @@ class QUBOModel:
     lambda_conflict: float
     lambda_assign: Optional[float] = None
     lambda_wall: Optional[float] = None
+    wall_to_conflict_ratio: Optional[float] = None
     max_conflict_degree: Optional[int] = None
     max_wall_rises_per_train: Optional[int] = None
     y: Optional[dict[tuple[int, int], str]] = None
@@ -206,6 +207,9 @@ class RunRecord:
     min_total_violations: Optional[int] = None
     unique_solutions: int = 0
     penalty_scale: float = 1.0
+    beta_mode: str = "auto"
+    wall_to_conflict_ratio: Optional[float] = None
+    s_rev: Optional[float] = None
     phase: str = "MAIN"
     sampler_class: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)

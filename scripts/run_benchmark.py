@@ -22,7 +22,9 @@ from rail_qubo import (
     QUBOModel,
     build_domain_wall_qubo,
     build_one_hot_qubo,
+    generate_congestion_instance,
     generate_instance,
+    max_interval_concurrency,
 )
 from rail_qubo.solvers import (
     exact_cpsat,
@@ -39,13 +41,20 @@ CSV_COLUMNS: list[str] = [
     "dataset_id",
     "n_trains",
     "difficulty",
+    "target_utilization",
     "seed",
     "derived_seed",
+    "max_interval_concurrency",
+    "mean_conflict_degree",
     "solver",
     "encoding",
     "algorithm",
     "repeat",
+    "num_sweeps",
+    "beta_mode",
     "penalty_scale",
+    "wall_to_conflict_ratio",
+    "s_rev",
     "status",
     "raw_feasibility_pct",
     "total_reads",
@@ -67,8 +76,8 @@ CSV_COLUMNS: list[str] = [
     "nodes_or_branches",
     "qubo_n_vars",
     "qubo_n_interactions",
-    "qubo_max_abs_coeff",
-    "qubo_dynamic_range",
+    "pre_norm_max_abs",
+    "pre_norm_dynamic_range",
     "normalization_scale",
 ]
 
@@ -108,8 +117,27 @@ def _compute_gaps(
     return abs_gap, 100.0 * abs_gap / float(exact_opt_cost)
 
 
+def _instance_base_fields(
+    inst: Instance,
+    max_conc: int,
+    mean_deg: float,
+) -> dict[str, Any]:
+    return {
+        "dataset_id": inst.dataset_id,
+        "n_trains": inst.n_trains,
+        "difficulty": inst.difficulty,
+        "target_utilization": inst.target_utilization,
+        "seed": inst.seed,
+        "derived_seed": inst.derived_seed,
+        "max_interval_concurrency": max_conc,
+        "mean_conflict_degree": mean_deg,
+    }
+
+
 def _row_from_assignment_result(
     inst: Instance,
+    max_conc: int,
+    mean_deg: float,
     solver_name: str,
     res: AssignmentResult,
     exact_opt_cost: Optional[int],
@@ -125,16 +153,16 @@ def _row_from_assignment_result(
     nodes_or_branches = res.nodes if res.nodes is not None else res.branches
 
     return {
-        "dataset_id": inst.dataset_id,
-        "n_trains": inst.n_trains,
-        "difficulty": inst.difficulty,
-        "seed": inst.seed,
-        "derived_seed": inst.derived_seed,
+        **_instance_base_fields(inst, max_conc, mean_deg),
         "solver": solver_name,
         "encoding": "categorical",
         "algorithm": solver_name.upper(),
         "repeat": 0,
+        "num_sweeps": math.nan,
+        "beta_mode": "",
         "penalty_scale": math.nan,
+        "wall_to_conflict_ratio": math.nan,
+        "s_rev": math.nan,
         "status": res.status,
         "raw_feasibility_pct": 100.0 if res.is_feasible else 0.0,
         "total_reads": 1,
@@ -156,32 +184,35 @@ def _row_from_assignment_result(
         "nodes_or_branches": nodes_or_branches if nodes_or_branches is not None else math.nan,
         "qubo_n_vars": math.nan,
         "qubo_n_interactions": math.nan,
-        "qubo_max_abs_coeff": math.nan,
-        "qubo_dynamic_range": math.nan,
+        "pre_norm_max_abs": math.nan,
+        "pre_norm_dynamic_range": math.nan,
         "normalization_scale": math.nan,
     }
 
 
 def _row_from_run_record(
     inst: Instance,
+    max_conc: int,
+    mean_deg: float,
     solver_name: str,
     rec: RunRecord,
     exact_opt_cost: Optional[int],
     qubo_model: Optional[QUBOModel] = None,
+    wall_ratio_label: Any = math.nan,
 ) -> dict[str, Any]:
     abs_gap, rel_gap = _compute_gaps(rec.best_raw_valid_cost, exact_opt_cost)
     diag = qubo_model.diagnostics if qubo_model is not None else None
     return {
-        "dataset_id": inst.dataset_id,
-        "n_trains": inst.n_trains,
-        "difficulty": inst.difficulty,
-        "seed": inst.seed,
-        "derived_seed": inst.derived_seed,
+        **_instance_base_fields(inst, max_conc, mean_deg),
         "solver": solver_name,
         "encoding": rec.encoding,
         "algorithm": rec.algorithm,
         "repeat": rec.repeat,
+        "num_sweeps": rec.num_sweeps,
+        "beta_mode": rec.beta_mode,
         "penalty_scale": rec.penalty_scale,
+        "wall_to_conflict_ratio": wall_ratio_label,
+        "s_rev": rec.s_rev if rec.s_rev is not None else math.nan,
         "status": rec.run_status,
         "raw_feasibility_pct": rec.raw_feasibility_pct,
         "total_reads": rec.total_reads,
@@ -203,8 +234,8 @@ def _row_from_run_record(
         "nodes_or_branches": math.nan,
         "qubo_n_vars": diag.n_variables if diag is not None else math.nan,
         "qubo_n_interactions": diag.n_quadratic_interactions if diag is not None else math.nan,
-        "qubo_max_abs_coeff": diag.max_abs_coefficient if diag is not None else math.nan,
-        "qubo_dynamic_range": (
+        "pre_norm_max_abs": diag.max_abs_coefficient if diag is not None else math.nan,
+        "pre_norm_dynamic_range": (
             diag.coefficient_dynamic_range
             if (diag is not None and diag.coefficient_dynamic_range is not None)
             else math.nan
@@ -217,6 +248,35 @@ def _csv_cell(value: Any) -> Any:
     if isinstance(value, float) and math.isnan(value):
         return ""
     return value
+
+
+def _parse_wall_ratios(anneal_cfg: dict[str, Any]) -> list[Optional[float]]:
+    if "wall_to_conflict_ratios" in anneal_cfg:
+        raw_list = anneal_cfg["wall_to_conflict_ratios"]
+    elif "wall_to_conflict_ratio" in anneal_cfg:
+        raw_list = [anneal_cfg["wall_to_conflict_ratio"]]
+    else:
+        return [None]
+
+    parsed: list[Optional[float]] = []
+    for item in raw_list:
+        if item is None or str(item).lower() == "theoretical":
+            parsed.append(None)
+        else:
+            parsed.append(float(item))
+    return parsed
+
+
+def _resolve_sweeps_list(anneal_cfg: dict[str, Any], n_trains: int) -> list[int]:
+    if "num_sweeps_list" in anneal_cfg:
+        return [int(s) for s in anneal_cfg["num_sweeps_list"]]
+    by_n = anneal_cfg.get("num_sweeps_by_n")
+    if isinstance(by_n, dict):
+        if n_trains in by_n:
+            return [int(by_n[n_trains])]
+        if str(n_trains) in by_n:
+            return [int(by_n[str(n_trains)])]
+    return [int(anneal_cfg.get("num_sweeps", 300))]
 
 
 def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
@@ -238,9 +298,20 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
     train_counts = [int(n) for n in config["train_counts"]]
-    difficulties = [str(d) for d in config["difficulties"]]
     seeds = [int(s) for s in config["seeds"]]
     solvers = [str(s) for s in config["solvers"]]
+
+    target_utils = config.get("target_utilizations")
+    difficulties = [str(d) for d in config.get("difficulties", [])]
+    if target_utils is not None:
+        scenario_specs: list[tuple[str, Optional[float]]] = [
+            ("congestion", float(u)) for u in target_utils
+        ]
+        congestion_max_delay = int(config.get("congestion_max_delay", 10))
+        congestion_dwell_range = tuple(int(x) for x in config.get("congestion_dwell_range", [15, 25]))
+        congestion_nominal_agreement = float(config.get("congestion_nominal_agreement", 0.55))
+    else:
+        scenario_specs = [(d, None) for d in difficulties]
 
     greedy_restarts = int(config.get("greedy_restarts", 20))
     exact_time_limit_s = float(config.get("exact_time_limit_s", 60.0))
@@ -249,11 +320,17 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
     anneal_cfg = dict(config.get("annealing", {}))
     repeats = int(anneal_cfg.get("repeats", 1))
     num_reads = int(anneal_cfg.get("num_reads", 32))
-    num_sweeps = int(anneal_cfg.get("num_sweeps", 300))
+    beta_mode = str(anneal_cfg.get("beta_mode", "auto"))
     beta_min = float(anneal_cfg.get("beta_min", 0.1))
     beta_max = float(anneal_cfg.get("beta_max", 5.0))
     penalty_scales = [float(p) for p in anneal_cfg.get("penalty_scales", [1.0])]
+    wall_ratios = _parse_wall_ratios(anneal_cfg)
     run_repair = bool(anneal_cfg.get("run_repair", False))
+
+    rev_cfg = dict(config.get("reverse_sqa", {}))
+    s_rev_values = [float(x) for x in rev_cfg.get("s_rev_values", [0.7])]
+    pause_fraction = float(rev_cfg.get("pause_fraction", 0.2))
+    warm_start_source = str(rev_cfg.get("warm_start_source", "interval_greedy"))
 
     with runs_path.open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=CSV_COLUMNS)
@@ -262,12 +339,25 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
 
         total_rows = 0
         for n in train_counts:
-            for difficulty in difficulties:
+            sweeps_list = _resolve_sweeps_list(anneal_cfg, n)
+            for difficulty, util_val in scenario_specs:
                 for seed in seeds:
-                    inst = generate_instance(n_trains=n, difficulty=difficulty, seed=seed)
-                    print(f"Running {inst.dataset_id} ...", flush=True)
+                    if util_val is not None:
+                        inst = generate_congestion_instance(
+                            n_trains=n,
+                            target_utilization=util_val,
+                            seed=seed,
+                            max_delay=congestion_max_delay,
+                            dwell_range=(congestion_dwell_range[0], congestion_dwell_range[1]),
+                            nominal_agreement=congestion_nominal_agreement,
+                        )
+                    else:
+                        inst = generate_instance(n_trains=n, difficulty=difficulty, seed=seed)
 
-                    # Compute baseline greedy solutions & upper bound U
+                    print(f"Running {inst.dataset_id} ...", flush=True)
+                    max_conc = max_interval_concurrency(inst.trains, inst.clearance_min)
+                    mean_deg = (2.0 * len(inst.conflicts) / n) if n else 0.0
+
                     greedy_iv = solve_greedy_interval(
                         inst, seed=inst.derived_seed + 5, restarts=greedy_restarts
                     )
@@ -289,7 +379,6 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                         else inst.move_cost(inst.witness_assignment)
                     )
 
-                    # Run exact_milp first if configured so exact_opt_cost is available for all rows
                     milp_res = (
                         exact_milp.solve(
                             inst,
@@ -306,10 +395,10 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                         else None
                     )
 
-                    qubo_cache: dict[tuple[str, float], QUBOModel] = {}
+                    qubo_cache: dict[tuple[str, float, Optional[float]], QUBOModel] = {}
 
-                    def _get_qubo(enc: str, scale: float) -> QUBOModel:
-                        key = (enc, scale)
+                    def _get_qubo(enc: str, scale: float, w_ratio: Optional[float]) -> QUBOModel:
+                        key = (enc, scale, w_ratio if enc == "domain_wall" else None)
                         if key not in qubo_cache:
                             if enc == "one_hot":
                                 qubo_cache[key] = build_one_hot_qubo(
@@ -323,7 +412,8 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                                     inst,
                                     upper_bound,
                                     conflict_multiplier=scale,
-                                    wall_multiplier=scale,
+                                    wall_multiplier=scale if w_ratio is None else 1.0,
+                                    wall_to_conflict_ratio=w_ratio,
                                 )
                         return qubo_cache[key]
 
@@ -332,21 +422,21 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                         if solver_name == "interval_greedy":
                             instance_rows.append(
                                 _row_from_assignment_result(
-                                    inst, solver_name, greedy_iv, exact_opt_cost
+                                    inst, max_conc, mean_deg, solver_name, greedy_iv, exact_opt_cost
                                 )
                             )
                         elif solver_name == "mrv_greedy":
                             assert greedy_mrv is not None
                             instance_rows.append(
                                 _row_from_assignment_result(
-                                    inst, solver_name, greedy_mrv, exact_opt_cost
+                                    inst, max_conc, mean_deg, solver_name, greedy_mrv, exact_opt_cost
                                 )
                             )
                         elif solver_name == "exact_milp":
                             assert milp_res is not None
                             instance_rows.append(
                                 _row_from_assignment_result(
-                                    inst, solver_name, milp_res, exact_opt_cost
+                                    inst, max_conc, mean_deg, solver_name, milp_res, exact_opt_cost
                                 )
                             )
                         elif solver_name == "exact_cpsat":
@@ -357,58 +447,121 @@ def run_benchmark(config: dict[str, Any], out_dir: Path) -> Path:
                             )
                             instance_rows.append(
                                 _row_from_assignment_result(
-                                    inst, solver_name, cp_res, exact_opt_cost
+                                    inst, max_conc, mean_deg, solver_name, cp_res, exact_opt_cost
                                 )
                             )
                         elif solver_name == "cat_sa":
-                            for p_scale in penalty_scales:
-                                for repeat in range(repeats):
-                                    s_seed = sampler_seed(inst.derived_seed, "SA", repeat)
-                                    rec = solve_categorical_sa(
-                                        inst,
-                                        num_reads=num_reads,
-                                        num_sweeps=num_sweeps,
-                                        beta_min=beta_min,
-                                        beta_max=beta_max,
-                                        feasible_upper_bound=upper_bound,
-                                        penalty_scale=p_scale,
-                                        seed=s_seed,
-                                        repeat=repeat,
-                                    )
-                                    instance_rows.append(
-                                        _row_from_run_record(
-                                            inst, solver_name, rec, exact_opt_cost
+                            for sweeps in sweeps_list:
+                                for p_scale in penalty_scales:
+                                    for repeat in range(repeats):
+                                        s_seed = sampler_seed(inst.derived_seed, "SA", repeat)
+                                        rec = solve_categorical_sa(
+                                            inst,
+                                            num_reads=num_reads,
+                                            num_sweeps=sweeps,
+                                            beta_min=beta_min,
+                                            beta_max=beta_max,
+                                            feasible_upper_bound=upper_bound,
+                                            penalty_scale=p_scale,
+                                            seed=s_seed,
+                                            repeat=repeat,
                                         )
-                                    )
+                                        instance_rows.append(
+                                            _row_from_run_record(
+                                                inst, max_conc, mean_deg, solver_name, rec, exact_opt_cost
+                                            )
+                                        )
                         elif solver_name in ("oh_sa", "dw_sa", "oh_sqa", "dw_sqa"):
                             enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
                             alg = "SA" if solver_name.endswith("_sa") else "SQA"
-                            for p_scale in penalty_scales:
-                                model = _get_qubo(enc, p_scale)
-                                for repeat in range(repeats):
-                                    s_seed = sampler_seed(inst.derived_seed, alg, repeat)
-                                    rec = run_openjij_sampler(
-                                        model,
-                                        inst,
-                                        alg,
-                                        num_reads=num_reads,
-                                        num_sweeps=num_sweeps,
-                                        seed=s_seed,
-                                        repeat=repeat,
-                                        beta_range=(beta_min, beta_max),
-                                        run_repair=run_repair,
-                                    )
-                                    # Record the penalty_scale actually used to build the QUBO
-                                    rec_with_scale = dataclasses.replace(rec, penalty_scale=p_scale)
-                                    instance_rows.append(
-                                        _row_from_run_record(
-                                            inst,
-                                            solver_name,
-                                            rec_with_scale,
-                                            exact_opt_cost,
-                                            qubo_model=model,
+                            ratios_for_solver: list[Optional[float]] = (
+                                wall_ratios if enc == "domain_wall" else [None]
+                            )
+                            for sweeps in sweeps_list:
+                                for p_scale in penalty_scales:
+                                    for w_ratio in ratios_for_solver:
+                                        model = _get_qubo(enc, p_scale, w_ratio)
+                                        ratio_label: Any = (
+                                            "theoretical"
+                                            if (enc == "domain_wall" and w_ratio is None)
+                                            else (w_ratio if w_ratio is not None else math.nan)
                                         )
-                                    )
+                                        for repeat in range(repeats):
+                                            s_seed = sampler_seed(inst.derived_seed, alg, repeat)
+                                            rec = run_openjij_sampler(
+                                                model,
+                                                inst,
+                                                alg,
+                                                num_reads=num_reads,
+                                                num_sweeps=sweeps,
+                                                seed=s_seed,
+                                                repeat=repeat,
+                                                beta_mode=beta_mode,  # type: ignore[arg-type]
+                                                beta_range=(beta_min, beta_max) if beta_mode != "auto" else None,
+                                                run_repair=run_repair,
+                                            )
+                                            rec_logged = dataclasses.replace(
+                                                rec,
+                                                penalty_scale=p_scale,
+                                            )
+                                            instance_rows.append(
+                                                _row_from_run_record(
+                                                    inst,
+                                                    max_conc,
+                                                    mean_deg,
+                                                    solver_name,
+                                                    rec_logged,
+                                                    exact_opt_cost,
+                                                    qubo_model=model,
+                                                    wall_ratio_label=ratio_label,
+                                                )
+                                            )
+                        elif solver_name in ("oh_rev_sqa", "dw_rev_sqa"):
+                            enc = "one_hot" if solver_name.startswith("oh_") else "domain_wall"
+                            ratios_for_solver = wall_ratios if enc == "domain_wall" else [None]
+                            for sweeps in sweeps_list:
+                                for p_scale in penalty_scales:
+                                    for w_ratio in ratios_for_solver:
+                                        model = _get_qubo(enc, p_scale, w_ratio)
+                                        ratio_label = (
+                                            "theoretical"
+                                            if (enc == "domain_wall" and w_ratio is None)
+                                            else (w_ratio if w_ratio is not None else math.nan)
+                                        )
+                                        for s_rev in s_rev_values:
+                                            for repeat in range(repeats):
+                                                s_seed = sampler_seed(inst.derived_seed, "SQA", repeat)
+                                                rec = run_openjij_sampler(
+                                                    model,
+                                                    inst,
+                                                    "SQA",
+                                                    num_reads=num_reads,
+                                                    num_sweeps=sweeps,
+                                                    seed=s_seed,
+                                                    repeat=repeat,
+                                                    beta_mode=beta_mode,  # type: ignore[arg-type]
+                                                    beta_range=(beta_min, beta_max) if beta_mode != "auto" else None,
+                                                    reverse_sqa_s_rev=s_rev,
+                                                    pause_fraction=pause_fraction,
+                                                    warm_start_source=warm_start_source,
+                                                    run_repair=run_repair,
+                                                )
+                                                rec_logged = dataclasses.replace(
+                                                    rec,
+                                                    penalty_scale=p_scale,
+                                                )
+                                                instance_rows.append(
+                                                    _row_from_run_record(
+                                                        inst,
+                                                        max_conc,
+                                                        mean_deg,
+                                                        solver_name,
+                                                        rec_logged,
+                                                        exact_opt_cost,
+                                                        qubo_model=model,
+                                                        wall_ratio_label=ratio_label,
+                                                    )
+                                                )
                         else:
                             raise ValueError(f"Unknown solver in config: {solver_name!r}")
 

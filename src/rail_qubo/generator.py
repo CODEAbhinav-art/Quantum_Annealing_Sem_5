@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import heapq
-from typing import Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 
@@ -112,35 +112,31 @@ def conflict_density(n_trains: int, conflicts: Sequence[tuple[int, int]]) -> flo
     return len(conflicts) / possible if possible else 0.0
 
 
-def generate_instance(
+def _build_synthetic_instance(
+    *,
     n_trains: int,
     difficulty: str,
+    dataset_id: str,
     seed: int,
-    *,
-    use_derived_seed: bool = True,
-    n_platforms: int = N_PLATFORMS,
-    long_platform_count: int = LONG_PLATFORM_COUNT,
-    long_train_coach_threshold: int = LONG_TRAIN_COACH_THRESHOLD,
-    clearance_min: int = CLEARANCE_MIN,
+    derived_seed: int,
+    dwell_min: int,
+    dwell_max: int,
+    delay_max_min: int,
+    target_utilization: float,
+    nominal_witness_probability: float,
+    n_platforms: int,
+    long_platform_count: int,
+    long_train_coach_threshold: int,
+    clearance_min: int,
 ) -> Instance:
-    """Generate a guaranteed-feasible synthetic railway platform allocation instance.
-
-    Exact port of the V10/V11 generalized generator:
-    - 6 platforms by default; long trains (coaches >= 24) require {0, 1, 2, 3},
-      short trains may use {0..5}.
-    - Hidden witness schedules long trains across {0..3} and short trains across {4, 5}
-      with non-overlapping half-open intervals [a_i, d_i + clearance_min).
-    - When ``use_derived_seed=True`` (default), uses ``s_d = s_0 + 1009*N + 100003*k``.
-    """
-    if difficulty not in DIFFICULTY_CONFIG:
-        raise ValueError(f"Unknown difficulty: {difficulty!r}")
+    """Core witness-first synthetic generator parameterized by schedule distribution."""
     if n_trains < 1 or n_platforms < 2:
         raise ValueError("Need at least one train and two platforms")
     if not 1 <= long_platform_count < n_platforms:
         raise ValueError("Need 1 <= long_platform_count < n_platforms for disjoint short-only witness pool")
+    if not 0.0 < float(target_utilization) <= 1.0:
+        raise ValueError(f"target_utilization must be in (0, 1], got {target_utilization}")
 
-    derived_seed = derive_seed(n_trains, difficulty, seed) if use_derived_seed else int(seed)
-    cfg = DIFFICULTY_CONFIG[difficulty]
     rng = np.random.default_rng(derived_seed)
 
     drafts: list[dict[str, object]] = []
@@ -159,8 +155,8 @@ def generate_instance(
         balanced_candidates = [p for p in witness_pool if witness_loads[p] == min_load]
         witness_platform = int(rng.choice(balanced_candidates))
         witness_loads[witness_platform] += 1
-        dwell = int(rng.integers(int(cfg["dwell_min"]), int(cfg["dwell_max"]) + 1))
-        delay = int(rng.integers(0, int(cfg["delay_max_min"]) + 1))
+        dwell = int(rng.integers(dwell_min, dwell_max + 1))
+        delay = int(rng.integers(0, delay_max_min + 1))
         drafts.append(
             {
                 "train_index": i,
@@ -181,8 +177,8 @@ def generate_instance(
         rng.shuffle(platform_orders[p])
 
     times: dict[int, dict[str, int]] = {}
-    mean_dwell = (float(cfg["dwell_min"]) + float(cfg["dwell_max"])) / 2.0
-    target_u = float(cfg["target_utilization"])
+    mean_dwell = (float(dwell_min) + float(dwell_max)) / 2.0
+    target_u = float(target_utilization)
     mean_occupied = mean_dwell + int(clearance_min)
     mean_gap = mean_occupied * (1.0 - target_u) / target_u
 
@@ -192,25 +188,25 @@ def generate_instance(
             gap = max(0, int(round(float(rng.exponential(mean_gap))))) if mean_gap > 0 else 0
             actual_arrival = cursor + gap
             item = drafts[i]
-            dwell_min = int(item["dwell_min"])  # type: ignore[arg-type]
-            delay_min = int(item["delay_min"])  # type: ignore[arg-type]
-            actual_departure = actual_arrival + dwell_min
-            scheduled_arrival = actual_arrival - delay_min
+            d_min = int(item["dwell_min"])  # type: ignore[arg-type]
+            del_min = int(item["delay_min"])  # type: ignore[arg-type]
+            actual_departure = actual_arrival + d_min
+            scheduled_arrival = actual_arrival - del_min
             times[i] = {
                 "scheduled_arrival_min": scheduled_arrival,
-                "scheduled_departure_min": scheduled_arrival + dwell_min,
+                "scheduled_departure_min": scheduled_arrival + d_min,
                 "actual_arrival_min": actual_arrival,
                 "actual_departure_min": actual_departure,
             }
             cursor = actual_departure + int(clearance_min)
 
-    nominal_witness_prob = float(cfg["nominal_witness_probability"])
+    nominal_prob = float(nominal_witness_probability)
     trains: list[Train] = []
     for item in drafts:
         idx = int(item["train_index"])  # type: ignore[arg-type]
         eligible = item["eligible_platforms"]  # type: ignore[assignment]
         witness = int(item["witness_platform"])  # type: ignore[arg-type]
-        if rng.random() < nominal_witness_prob:
+        if rng.random() < nominal_prob:
             nominal = witness
         else:
             alternatives = [p for p in eligible if p != witness]
@@ -237,7 +233,7 @@ def generate_instance(
     trains_tuple = tuple(trains)
     conflicts = tuple(interval_conflicts(trains_tuple, clearance_min=clearance_min))
     return Instance(
-        dataset_id=make_dataset_id(n_trains, difficulty, seed),
+        dataset_id=dataset_id,
         n_trains=n_trains,
         difficulty=difficulty,
         seed=int(seed),
@@ -247,9 +243,86 @@ def generate_instance(
         long_train_coach_threshold=long_train_coach_threshold,
         clearance_min=int(clearance_min),
         target_utilization=target_u,
-        nominal_witness_probability=nominal_witness_prob,
+        nominal_witness_probability=nominal_prob,
         trains=trains_tuple,
         conflicts=conflicts,
+    )
+
+
+def generate_instance(
+    n_trains: int,
+    difficulty: str,
+    seed: int,
+    *,
+    use_derived_seed: bool = True,
+    target_utilization: Optional[float] = None,
+    n_platforms: int = N_PLATFORMS,
+    long_platform_count: int = LONG_PLATFORM_COUNT,
+    long_train_coach_threshold: int = LONG_TRAIN_COACH_THRESHOLD,
+    clearance_min: int = CLEARANCE_MIN,
+) -> Instance:
+    """Generate a guaranteed-feasible synthetic railway platform allocation instance.
+
+    Exact port of the V10/V11 generalized generator:
+    - 6 platforms by default; long trains (coaches >= 24) require {0, 1, 2, 3},
+      short trains may use {0..5}.
+    - Hidden witness schedules long trains across {0..3} and short trains across {4, 5}
+      with non-overlapping half-open intervals [a_i, d_i + clearance_min).
+    - When ``use_derived_seed=True`` (default), uses ``s_d = s_0 + 1009*N + 100003*k``.
+    """
+    if difficulty not in DIFFICULTY_CONFIG:
+        raise ValueError(f"Unknown difficulty: {difficulty!r}")
+    cfg = DIFFICULTY_CONFIG[difficulty]
+    derived_seed = derive_seed(n_trains, difficulty, seed) if use_derived_seed else int(seed)
+    return _build_synthetic_instance(
+        n_trains=n_trains,
+        difficulty=difficulty,
+        dataset_id=make_dataset_id(n_trains, difficulty, seed),
+        seed=seed,
+        derived_seed=derived_seed,
+        dwell_min=int(cfg["dwell_min"]),
+        dwell_max=int(cfg["dwell_max"]),
+        delay_max_min=int(cfg["delay_max_min"]),
+        target_utilization=float(cfg["target_utilization"]) if target_utilization is None else float(target_utilization),
+        nominal_witness_probability=float(cfg["nominal_witness_probability"]),
+        n_platforms=n_platforms,
+        long_platform_count=long_platform_count,
+        long_train_coach_threshold=long_train_coach_threshold,
+        clearance_min=clearance_min,
+    )
+
+
+def generate_congestion_instance(
+    n_trains: int,
+    target_utilization: float,
+    seed: int,
+    *,
+    max_delay: int = 10,
+    dwell_range: tuple[int, int] = (15, 25),
+    nominal_agreement: float = 0.55,
+    n_platforms: int = N_PLATFORMS,
+    long_platform_count: int = LONG_PLATFORM_COUNT,
+    long_train_coach_threshold: int = LONG_TRAIN_COACH_THRESHOLD,
+    clearance_min: int = CLEARANCE_MIN,
+) -> Instance:
+    """Generate a fixed-N congestion-sweep instance at explicit target_utilization."""
+    u_pct = int(round(float(target_utilization) * 100))
+    derived_seed = int(seed) + 1009 * int(n_trains) + u_pct
+    return _build_synthetic_instance(
+        n_trains=n_trains,
+        difficulty=f"util_{u_pct:02d}",
+        dataset_id=f"N{int(n_trains)}_U{u_pct:02d}_S{int(seed)}",
+        seed=seed,
+        derived_seed=derived_seed,
+        dwell_min=int(dwell_range[0]),
+        dwell_max=int(dwell_range[1]),
+        delay_max_min=int(max_delay),
+        target_utilization=float(target_utilization),
+        nominal_witness_probability=float(nominal_agreement),
+        n_platforms=n_platforms,
+        long_platform_count=long_platform_count,
+        long_train_coach_threshold=long_train_coach_threshold,
+        clearance_min=clearance_min,
     )
 
 
