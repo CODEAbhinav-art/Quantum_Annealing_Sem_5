@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
+import ctypes
 import dataclasses
 import importlib.metadata
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 import yaml
 
@@ -817,6 +820,21 @@ def run_benchmark(config: dict[str, Any], out_dir: Path, *, resume: bool = False
     return runs_path
 
 
+@contextlib.contextmanager
+def _keep_awake_guard(enabled: bool) -> Iterator[None]:
+    """Prevent Windows system sleep during long benchmark sweeps when enabled."""
+    if not enabled or os.name != "nt":
+        yield
+        return
+    es_continuous = 0x80000000
+    es_system_required = 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | es_system_required)
+    try:
+        yield
+    finally:
+        ctypes.windll.kernel32.SetThreadExecutionState(es_continuous)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run rail-qubo benchmark sweep.")
     parser.add_argument("--config", required=True, type=Path, help="Path to YAML config file.")
@@ -826,12 +844,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Resume an existing out-dir/runs.csv by skipping already-logged keys.",
     )
+    parser.add_argument(
+        "--keep-awake",
+        action="store_true",
+        help="Prevent Windows sleep/standby while the benchmark runs.",
+    )
     args = parser.parse_args(argv)
 
     with args.config.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    runs_path = run_benchmark(config, args.out_dir, resume=args.resume)
+    with _keep_awake_guard(args.keep_awake):
+        runs_path = run_benchmark(config, args.out_dir, resume=args.resume)
     print(f"Benchmark complete. Wrote {runs_path}")
     return 0
 
