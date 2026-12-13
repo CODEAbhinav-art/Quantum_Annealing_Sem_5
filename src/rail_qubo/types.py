@@ -196,12 +196,36 @@ class RunRecord:
     mean_conflict_violations_per_read: float
     mean_total_violations_per_read: float
     normalization_scale: float
+    mean_raw_valid_cost: Optional[float] = None
     best_qubo_energy: Optional[float] = None
     best_assignment: Optional[dict[int, int]] = None
     repair_success_reads: int = 0
     repair_success_pct: Optional[float] = None
     best_repaired_cost: Optional[int] = None
     mean_repaired_cost: Optional[float] = None
+    min_total_violations: Optional[int] = None
+    unique_solutions: int = 0
+    penalty_scale: float = 1.0
     phase: str = "MAIN"
     sampler_class: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def unique_bitstrings(self) -> int:
+        """Alias for unique_solutions (unique bitstrings or categorical assignments)."""
+        return self.unique_solutions
+
+    @property
+    def mean_card_or_wall_violations(self) -> float:
+        """Alias for mean_cardinality_or_wall_violations_per_read."""
+        return self.mean_cardinality_or_wall_violations_per_read
+
+    @property
+    def mean_conflict_violations(self) -> float:
+        """Alias for mean_conflict_violations_per_read."""
+        return self.mean_conflict_violations_per_read
+
+    @property
+    def mean_total_violations(self) -> float:
+        """Alias for mean_total_violations_per_read."""
+        return self.mean_total_violations_per_read

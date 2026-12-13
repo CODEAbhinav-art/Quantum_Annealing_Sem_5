@@ -1,0 +1,27 @@
+train_counts: [16, 64]
+difficulties: ["medium"]
+seeds: [11, 22]
+
+solvers:
+  - interval_greedy
+  - mrv_greedy
+  - exact_milp
+  - exact_cpsat
+  - cat_sa
+  - oh_sa
+  - dw_sa
+  - oh_sqa
+  - dw_sqa
+
+greedy_restarts: 20
+exact_time_limit_s: 30.0
+num_threads: 1
+
+annealing:
+  repeats: 1
+  num_reads: 32
+  num_sweeps: 300
+  beta_min: 0.1
+  beta_max: 5.0
+  penalty_scales: [1.0]
+  run_repair: false
